@@ -1251,11 +1251,6 @@ msgctxt "#32321"
 msgid "liked"
 msgstr "curtido"
 
-#: /addon.xml
-msgctxt "#32322"
-msgid "Select player"
-msgstr "Selecionar leitor"
-
 #: /resources/lib/helpers/update.py
 msgctxt "#32326"
 msgid "This Month"
@@ -1947,25 +1942,10 @@ msgctxt "#32473"
 msgid "Collected"
 msgstr "Recolhido"
 
-#: /resources/lib/script/method.py
-msgctxt "#32474"
-msgid "Successfully added {} as default player for {}"
-msgstr "Adicionado com sucesso {} como reprodutor padrão para {}"
-
-#: /resources/lib/script/method.py
-msgctxt "#32475"
-msgid "Successfully cleared default player for {}"
-msgstr "Reprodutor padrão limpo com sucesso para {}"
-
 #: /resources/lib/items/listitem.py
 msgctxt "#32476"
 msgid "Choose default player"
 msgstr "Escolher leitor padrão"
-
-#: /resources/lib/script/method.py
-msgctxt "#32477"
-msgid "Change default player for tvshow, season, or episode"
-msgstr "Alterar leitor padrão para série, temporada ou episódio"
 
 #: /resources/settings.xml
 msgctxt "#32481"

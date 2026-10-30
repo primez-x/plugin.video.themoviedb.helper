@@ -428,33 +428,6 @@ class _Video(_ListItem):
         self.is_folder = False
         return self.params
 
-    def finalise_context_menu(self):
-        if not self.is_folder and self.params.get('info') == 'play':
-            self.context_menu.insert(0, self.context_menu_selectplayer)
-        return super().finalise_context_menu()
-
-    @property
-    def context_menu_selectplayer(self):
-        head = '$ADDON[plugin.video.themoviedb.helper 32322]'
-        path = f'RunPlugin({self.url}&ignore_default=true)'
-        return (head, path)
-
-    def get_context_menu_choosedefault_params(self):
-        return [
-            ('set_chosenplayer', self.title),
-            ('tmdb_type', self.tmdb_type),
-            ('tmdb_id', self.tmdb_id)
-        ]
-
-    @property
-    def context_menu_choosedefault_paramstring(self):
-        return ','.join([f'{k}={v}' for k, v in self.get_context_menu_choosedefault_params()])
-
-    @property
-    def context_menu_choosedefault(self):
-        head = '$ADDON[plugin.video.themoviedb.helper 32476]'
-        path = f'Runscript(plugin.video.themoviedb.helper,{self.context_menu_choosedefault_paramstring})'
-        return (head, path)
 
 
 class _Movie(_Video):
@@ -471,10 +444,6 @@ class _Movie(_Video):
     @property
     def playcount(self):
         return try_int(self.infolabels.get('playcount'), fallback=None)
-
-    def finalise_context_menu(self):
-        self.context_menu.append(self.context_menu_choosedefault)
-        return super().finalise_context_menu()
 
 
 class _Tvshow(_Video):
@@ -551,11 +520,6 @@ class _Tvshow(_Video):
         self.params['info'] = global_setting['flatseasons_info_param']
         return self.params
 
-    def finalise_context_menu(self):
-        self.context_menu.append(self.context_menu_choosedefault)
-        return super().finalise_context_menu()
-
-
 class _Season(_Tvshow):
 
     mediatype = 'season'
@@ -585,13 +549,6 @@ class _Season(_Tvshow):
     @property
     def season(self):
         return self.infolabels.get('season')
-
-    def get_context_menu_choosedefault_params(self):
-        params = super().get_context_menu_choosedefault_params()
-        params.extend([
-            ('season', self.season)
-        ])
-        return params
 
     def finalise_params_details(self):
         self.params['info'] = 'episodes'
@@ -666,23 +623,3 @@ class _Episode(_Video):
         self.label = self.label_format.format(season=self.season, episode=self.episode, label=self.title)
         self.label = super().finalise_label()
         return self.label
-
-    def get_context_menu_choosedefault_params(self):
-        params = super().get_context_menu_choosedefault_params()
-        params.extend([
-            ('season', self.season),
-            ('episode', self.episode)
-        ])
-        return params
-
-    def finalise_context_menu(self):
-        self.context_menu.append(self.context_menu_choosedefault)
-        return super().finalise_context_menu()
-
-        # if (self.parent_params.get('info') == 'library_nextaired'
-        #         and global_setting['nextaired_linklibrary']
-        #         and self.infoproperties.get('tvshow.dbid')):
-        #     self.path = f'videodb://tvshows/titles/{self.infoproperties["tvshow.dbid"]}/'
-        #     self.params = {}
-        #     self.is_folder = True
-        #     return

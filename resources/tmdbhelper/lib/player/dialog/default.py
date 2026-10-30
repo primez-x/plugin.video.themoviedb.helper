@@ -5,11 +5,10 @@ class PlayerDefaultBasic:
 
     ignore_default = False
 
-    def __init__(self, data, file=None, mode=None, user=None):
+    def __init__(self, data, file=None, mode=None):
         self.data = data  # PlayerItems class
         self.file = file  # Forced file
         self.mode = mode  # Forced mode
-        self.user = user  # PlayerChosenGet class
 
     """
     Settings
@@ -26,13 +25,6 @@ class PlayerDefaultBasic:
         return get_setting(self.default_player_setting, 'str')
 
     default_player_setting = ''
-
-    @cached_property
-    def chosen_player(self):
-        try:
-            return self.user.info
-        except AttributeError:
-            return
 
     """
     Outputs
@@ -53,10 +45,6 @@ class PlayerDefaultBasic:
         if not self.default_player_kodi:
             return
         return self.get_generator_next(self.get_generator_by_attr('is_local'))
-
-    @cached_property
-    def chosen(self):
-        return self.get_player_by_info(self.chosen_player)
 
     """
     Locator
@@ -102,7 +90,6 @@ class PlayerDefaultBasic:
     def queue_generator(self):
         return (
             lambda: self.forced,
-            lambda: self.chosen,
             lambda: self.kodi,
             lambda: self.get_generator_next(self.player_provider_generator),
             lambda: self.get_generator_next(self.player_provider_generator),

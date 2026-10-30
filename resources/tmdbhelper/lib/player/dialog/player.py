@@ -149,7 +149,6 @@ class Player:
         player_default = PlayerDefault(
             self.tmdb_type,
             data=self.player_items,
-            user=self.player_chosen,
             file=self.player_file,
             mode=self.player_mode,
         )
@@ -169,16 +168,6 @@ class Player:
     def get_player_select_combined(self):
         from tmdbhelper.lib.player.dialog.combined import PlayerSelectCombined
         return PlayerSelectCombined(data=self.player_items)
-
-    @cached_property
-    def player_chosen(self):
-        from tmdbhelper.lib.player.config.chosen import PlayerChosenGet
-        return PlayerChosenGet(
-            tmdb_type=self.tmdb_type,
-            tmdb_id=self.tmdb_id,
-            season=self.season,
-            episode=self.episode
-        )
 
     @cached_property
     def player_current(self):

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <addon id="plugin.video.themoviedb.helper"
-version="6.17.3.15"
+version="6.17.3.16"
 name="TMDb Helper"
 provider-name="jurialmunkey">
 <requires>
@@ -46,7 +46,10 @@ provider-name="jurialmunkey">
     <screenshot>resources/screenshot-01.jpg</screenshot>
     <screenshot>resources/screenshot-02.jpg</screenshot>
   </assets>
-  <news>version 6.17.3.15
+  <news>version 6.17.3.16
+- Remove the "Select player" and "Choose default player" context menu items, and the per-item player choice they set. The default players in the add-on settings still apply.
+
+version 6.17.3.15
 - Replace the bundled YouTube player with SmartTube (plugin.video.smarttube). If YouTube was your default player, select SmartTube as the new default.
 
 version 6.17.3.14

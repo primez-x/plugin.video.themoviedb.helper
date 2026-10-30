@@ -1556,11 +1556,6 @@ msgctxt "#32321"
 msgid "liked"
 msgstr "appréciée"
 
-#: /addon.xml
-msgctxt "#32322"
-msgid "Select player"
-msgstr "Sélectionner le lecteur"
-
 #: /resources/lib/helpers/update.py
 msgctxt "#32326"
 msgid "This Month"
@@ -2259,25 +2254,10 @@ msgctxt "#32473"
 msgid "Collected"
 msgstr "Collectés"
 
-#: /resources/lib/script/method.py
-msgctxt "#32474"
-msgid "Successfully added {} as default player for {}"
-msgstr "{} a été ajouté avec succès comme lecteur par défaut pour {}"
-
-#: /resources/lib/script/method.py
-msgctxt "#32475"
-msgid "Successfully cleared default player for {}"
-msgstr "Le lecteur par défaut pour {} a été effacé avec succès"
-
 #: /resources/lib/items/listitem.py
 msgctxt "#32476"
 msgid "Choose default player"
 msgstr "Choisir le lecteur par défaut"
-
-#: /resources/lib/script/method.py
-msgctxt "#32477"
-msgid "Change default player for tvshow, season, or episode"
-msgstr "Changer le lecteur par défaut pour une série, une saison ou un épisode"
 
 #: /resources/settings.xml
 msgctxt "#32481"

@@ -1703,11 +1703,6 @@ msgctxt "#32321"
 msgid "liked"
 msgstr "喜欢"
 
-#: /addon.xml
-msgctxt "#32322"
-msgid "Select player"
-msgstr "选择播放器"
-
 #: /resources/lib/helpers/update.py
 msgctxt "#32326"
 msgid "This Month"
@@ -2451,25 +2446,10 @@ msgctxt "#32473"
 msgid "Collected"
 msgstr "已收藏"
 
-#: /resources/lib/script/method.py
-msgctxt "#32474"
-msgid "Successfully added {} as default player for {}"
-msgstr "已成功将 {} 添加为 {} 默认播放器"
-
-#: /resources/lib/script/method.py
-msgctxt "#32475"
-msgid "Successfully cleared default player for {}"
-msgstr "已成功清除 {} 默认播放器"
-
 #: /resources/lib/items/listitem.py
 msgctxt "#32476"
 msgid "Choose default player"
 msgstr "选择默认播放器"
-
-#: /resources/lib/script/method.py
-msgctxt "#32477"
-msgid "Change default player for tvshow, season, or episode"
-msgstr "更改剧集默认播放器"
 
 #: /resources/settings.xml
 msgctxt "#32481"

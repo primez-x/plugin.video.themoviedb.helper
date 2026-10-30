@@ -1262,11 +1262,6 @@ msgctxt "#32321"
 msgid "liked"
 msgstr "tykätyt"
 
-#: /addon.xml
-msgctxt "#32322"
-msgid "Select player"
-msgstr "Valitse soitin"
-
 #: /resources/lib/helpers/update.py
 msgctxt "#32326"
 msgid "This Month"
@@ -1960,25 +1955,10 @@ msgctxt "#32473"
 msgid "Collected"
 msgstr "Kerätty"
 
-#: /resources/lib/script/method.py
-msgctxt "#32474"
-msgid "Successfully added {} as default player for {}"
-msgstr "Lisättiin {} kohteen {} oletussoittimeksi"
-
-#: /resources/lib/script/method.py
-msgctxt "#32475"
-msgid "Successfully cleared default player for {}"
-msgstr "Tyhjennettiin kohteen {} oletussoitinmääritys"
-
 #: /resources/lib/items/listitem.py
 msgctxt "#32476"
 msgid "Choose default player"
 msgstr "Valitse oletussoitin"
-
-#: /resources/lib/script/method.py
-msgctxt "#32477"
-msgid "Change default player for tvshow, season, or episode"
-msgstr "Valitse sarjan, kauden tai jakson oletussoitin"
 
 #: /resources/settings.xml
 msgctxt "#32481"

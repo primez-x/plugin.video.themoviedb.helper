@@ -1296,11 +1296,6 @@ msgctxt "#32321"
 msgid "liked"
 msgstr "gillade"
 
-#: /addon.xml
-msgctxt "#32322"
-msgid "Select player"
-msgstr "Välj spelare"
-
 #: /resources/lib/helpers/update.py
 msgctxt "#32326"
 msgid "This Month"
@@ -2030,25 +2025,10 @@ msgctxt "#32473"
 msgid "Collected"
 msgstr "Insamlat"
 
-#: /resources/lib/script/method.py
-msgctxt "#32474"
-msgid "Successfully added {} as default player for {}"
-msgstr "Lyckades lägga till {} som standardspelare för {}"
-
-#: /resources/lib/script/method.py
-msgctxt "#32475"
-msgid "Successfully cleared default player for {}"
-msgstr "Lyckades tömma standardspelare för {}"
-
 #: /resources/lib/items/listitem.py
 msgctxt "#32476"
 msgid "Choose default player"
 msgstr "Välj standardspelare"
-
-#: /resources/lib/script/method.py
-msgctxt "#32477"
-msgid "Change default player for tvshow, season, or episode"
-msgstr "Ändra standardspelare för tv-serie, säsong eller avsnitt"
 
 #: /resources/settings.xml
 msgctxt "#32481"

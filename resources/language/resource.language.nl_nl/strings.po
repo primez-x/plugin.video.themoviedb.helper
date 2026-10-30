@@ -1261,11 +1261,6 @@ msgctxt "#32321"
 msgid "liked"
 msgstr ""
 
-#: /addon.xml
-msgctxt "#32322"
-msgid "Select player"
-msgstr "Kies speler"
-
 #: /resources/lib/helpers/update.py
 msgctxt "#32326"
 msgid "This Month"
