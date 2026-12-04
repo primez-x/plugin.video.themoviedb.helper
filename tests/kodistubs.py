@@ -62,7 +62,11 @@ class _Player:
 class _Window:
     def __init__(self, window_id=10000):
         self.window_id = window_id
-        self.properties = WINDOW_PROPERTIES.setdefault(window_id, {})
+
+    @property
+    def properties(self):
+        """ Like a Kodi window handle, read the current properties: a handle can live longer than reset() """
+        return WINDOW_PROPERTIES.setdefault(self.window_id, {})
 
     def getProperty(self, key):
         return self.properties.get(key.lower(), '')
@@ -309,7 +313,8 @@ def install(scratch_dir=None):
         executebuiltin=lambda *args, **kwargs: None, ADDONDATA=addondata)
     _module(
         'tmdbhelper.lib.addon.logger',
-        kodi_log=lambda *args, **kwargs: None, kodi_try_except=_kodi_try_except, TimerFunc=_timer_func)
+        kodi_log=lambda *args, **kwargs: None, kodi_traceback=lambda *args, **kwargs: None,
+        kodi_try_except=_kodi_try_except, TimerFunc=_timer_func)
     _module('tmdbhelper.lib.addon.thread', SafeThread=threading.Thread)
     _module('tmdbhelper.lib.addon.tmdate', set_timestamp=_set_timestamp, get_timestamp=_get_timestamp)
     _module('tmdbhelper.lib.files.futils', make_path=_make_path, validate_join=os.path.join)

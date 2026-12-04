@@ -1,5 +1,7 @@
 """Cover indexed IDs, duplicates, title fallback, cache reuse, and consumed RPC fields."""
 import importlib.util
+import threading
+import time
 from pathlib import Path
 import sys
 import types
@@ -105,28 +107,46 @@ class KodiLibraryLookupTest(unittest.TestCase):
 
 
 class ThreadSettingsTest(unittest.TestCase):
-    def test_thread_limit_changes_between_pools(self):
+    def load_thread_module(self, settings):
         thread = types.ModuleType('jurialmunkey.thread')
-
-        class Pool:
-            def __init__(self, items, func):
-                self.pool_size = self.thread_max
-
-        thread.ParallelThread = Pool
         thread.SafeThread = object
         plugin = sys.modules['tmdbhelper.lib.addon.plugin']
-        settings = {'limit': 2}
         spec = importlib.util.spec_from_file_location('runtime_thread', ROOT / 'resources/tmdbhelper/lib/addon/thread.py')
         result = importlib.util.module_from_spec(spec)
         with mock.patch.dict(sys.modules, {thread.__name__: thread}), \
                 mock.patch('jurialmunkey.thread', thread, create=True), \
-                mock.patch.object(plugin, 'encode_url', lambda *a, **k: '', create=True), \
-                mock.patch.object(plugin, 'get_setting', lambda *a, **k: settings['limit']):
+                mock.patch.object(plugin, 'encode_url', lambda *a, **k: '', create=True):
             spec.loader.exec_module(result)
-            first = result.ParallelThread([], None)
-            settings['limit'] = 5
-            second = result.ParallelThread([], None)
-        self.assertEqual((first.pool_size, second.pool_size), (2, 5))
+        result.get_setting = lambda *a, **k: settings['limit']
+        return result
+
+    @staticmethod
+    def peak_threads(module, count=24):
+        lock = threading.Lock()
+        state = {'active': 0, 'peak': 0}
+
+        def work(i):
+            with lock:
+                state['active'] += 1
+                state['peak'] = max(state['peak'], state['active'])
+            time.sleep(0.005)
+            with lock:
+                state['active'] -= 1
+            return i * 2
+
+        with module.ParallelThread(list(range(count)), work) as pt:
+            pass
+        return state['peak'], pt.queue
+
+    def test_thread_limit_changes_between_pools(self):
+        settings = {'limit': 2}
+        module = self.load_thread_module(settings)
+        first, queue = self.peak_threads(module)
+        self.assertLessEqual(first, 2)
+        self.assertEqual(queue, [i * 2 for i in range(24)])  # Results keep item order
+        settings['limit'] = 5
+        second, _ = self.peak_threads(module)
+        self.assertLessEqual(second, 5)
 
 
 if __name__ == '__main__':

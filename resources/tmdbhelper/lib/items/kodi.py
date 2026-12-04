@@ -5,6 +5,7 @@ from tmdbhelper.lib.api.kodi.rpc import get_kodi_library, get_movie_details, get
 class KodiDb():
     def __init__(self, tmdb_type):
         self.kodi_db_tv = {}
+        self.kodi_db_tvshow_details = {}  # Parent show details for season and episode items, read only by set_show()
         self.kodi_db = get_kodi_library(tmdb_type)
         if self.kodi_db:
             self.kodi_db.index_identifiers = True
@@ -48,6 +49,14 @@ class KodiDb():
             details['infoproperties']['tvshow.dbid'] = dbid
             return details
 
+        def _get_parent_tvshow_details(tvshow_dbid):
+            """ Read the details of a parent show once for all seasons and episodes of the show in the list """
+            try:
+                return self.kodi_db_tvshow_details[tvshow_dbid]
+            except KeyError:
+                details = self.kodi_db_tvshow_details[tvshow_dbid] = get_tvshow_details(tvshow_dbid)
+                return details
+
         if not self.kodi_db:
             return
 
@@ -60,10 +69,10 @@ class KodiDb():
                 'get_details': get_tvshow_details},
             'season': {
                 'get_dbid': _get_tvshow_dbid,
-                'get_details': lambda x: set_show(_get_child_details() or get_empty_item(), get_tvshow_details(x))},
+                'get_details': lambda x: set_show(_get_child_details() or get_empty_item(), _get_parent_tvshow_details(x))},
             'episode': {
                 'get_dbid': _get_tvshow_dbid,
-                'get_details': lambda x: set_show(_get_child_details() or get_empty_item(), get_tvshow_details(x))}}
+                'get_details': lambda x: set_show(_get_child_details() or get_empty_item(), _get_parent_tvshow_details(x))}}
         try:
             route = routes[li.infolabels['mediatype']]
         except KeyError:

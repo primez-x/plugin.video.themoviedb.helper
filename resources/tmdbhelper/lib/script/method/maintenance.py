@@ -35,6 +35,9 @@ class DatabaseMaintenance:
         'database_v7'
     )
 
+    # Databases in the cache folder that are not SimpleCache databases
+    non_simplecache_databases = ('ItemDetails.db', 'ItemQueries.db')
+
     legacy_img_cache_folders = (
         'blur', 'blur_v2',
         'crop',
@@ -124,8 +127,60 @@ class DatabaseMaintenance:
         from tmdbhelper.lib.items.database.database import ItemDetailsDatabase
         from tmdbhelper.lib.query.database.database import FindQueriesDatabase
         with TimerFunc('Vacuuming databases:', inline=True):
-            ItemDetailsDatabase().execute_sql_and_close("VACUUM")
-            FindQueriesDatabase().execute_sql_and_close("VACUUM")
+            # VACUUM rewrites the whole file, so VACUUM only when enough pages are free to matter
+            ItemDetailsDatabase().vacuum_if_fragmented()
+            FindQueriesDatabase().vacuum_if_fragmented()
+            for db_file in self.simplecache_databases:
+                self.vacuum_simplecache_if_fragmented(db_file)
+
+    @property
+    def simplecache_folder(self):
+        from tmdbhelper.lib.files.scache import SimpleCache
+        from tmdbhelper.lib.files.dbdata import DATABASE_NAME
+        basefolder = f'{SimpleCache._basefolder}{DATABASE_NAME}'
+        return SimpleCache._fileutils.get_write_path(basefolder, join_addon_data=basefolder == DATABASE_NAME, make_dir=False)
+
+    @property
+    def simplecache_databases(self):
+        import xbmcvfs
+        from tmdbhelper.lib.files.futils import validate_join
+        folder = self.simplecache_folder
+        if not xbmcvfs.exists(folder):  # Listing a missing folder logs a Kodi error
+            return []
+        return [
+            validate_join(folder, filename)
+            for filename in sorted(xbmcvfs.listdir(folder)[1])
+            if filename.endswith('.db') and filename not in self.non_simplecache_databases
+        ]
+
+    @staticmethod
+    def vacuum_simplecache_if_fragmented(db_file):
+        import sqlite3
+        from tmdbhelper.lib.addon.logger import kodi_log
+        from tmdbhelper.lib.files.dbdata import vacuum_if_fragmented
+        try:
+            connection = sqlite3.connect(db_file, timeout=5.0, isolation_level=None)
+        except Exception as exc:
+            kodi_log(f'CACHE: VACUUM failed for {db_file}: {exc}', 1)
+            return
+        try:
+            vacuum_if_fragmented(connection, db_file)
+        except Exception as exc:
+            kodi_log(f'CACHE: VACUUM failed for {db_file}: {exc}', 1)
+        finally:
+            connection.close()
+
+    def delete_expired_simplecache(self):
+        """ Primez: one DELETE per SimpleCache database replaces the per-row cleanup that ran in the foreground """
+        from tmdbhelper.lib.addon.logger import kodi_log
+        from tmdbhelper.lib.files.scache import delete_expired_rows
+        for db_file in self.simplecache_databases:
+            try:
+                deleted = delete_expired_rows(db_file)
+            except Exception as exc:
+                kodi_log(f'CACHE: Expired row purge failed for {db_file}: {exc}', 1)
+                continue
+            kodi_log(f'CACHE: Expired row purge deleted {deleted} rows from {db_file}', 1) if deleted else None
 
     def delete_legacy_folders(self, force=False):
         """ Once-off routine to delete old unused database versions to avoid wasting disk space """
@@ -180,6 +235,7 @@ class DatabaseMaintenance:
         self.set_next_prune()
         self.prune_image_caches(force=True)
         self.delete_expired_items(force=True)
+        self.delete_expired_simplecache()
 
     def delete_expired_items(self, force=False):
         """ Primez: expired ItemDetails rows are invisible to every read

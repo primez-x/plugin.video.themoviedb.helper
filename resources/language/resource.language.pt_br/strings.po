@@ -2146,8 +2146,8 @@ msgstr "Local do banco de dados de cache"
 
 #: /resources/settings.xml
 msgctxt "#32410"
-msgid "Max concurrent threads (0 is unlimited)"
-msgstr "Máximo de threads simultâneos (0 é ilimitado)"
+msgid "Max concurrent threads (0 uses 8)"
+msgstr ""
 
 #: /resources/lib/items/basedir.py
 msgctxt "#32411"

@@ -258,7 +258,14 @@ class ListItemThread:
         with TimerList(self.timer_lists, ' - commit', log_threshold=0.001, logging=self.log_timers):
             self.connection.open_connection.execute('COMMIT')
         with TimerList(self.timer_lists, ' - return', log_threshold=0.001, logging=self.log_timers):
-            self.cached_data = self.get_cached_data()
+            self.cached_data = self.get_refreshed_data()
+
+    def get_refreshed_data(self):
+        """ Read again only the items that had no cached data before the write """
+        return [
+            listitem_config.get_cached_item(self.connection) if cached_item is None else cached_item
+            for listitem_config, cached_item in zip(self.items, self.cached_data)
+        ]
 
     @cached_property
     def configured_items(self):

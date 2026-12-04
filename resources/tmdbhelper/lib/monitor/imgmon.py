@@ -5,6 +5,7 @@ from tmdbhelper.lib.addon.plugin import get_condvisibility
 from tmdbhelper.lib.addon.tmdate import set_timestamp, get_timestamp
 from tmdbhelper.lib.addon.logger import kodi_try_except
 from tmdbhelper.lib.addon.thread import SafeThread
+from tmdbhelper.lib.monitor.common import HomeWindowPropertySetter
 
 
 class RemoteArtwork:
@@ -28,7 +29,7 @@ class RemoteArtwork:
         self[item] = data
 
 
-class ImagesMonitor(SafeThread, ListItemInfoGetter, ImageManipulations, Poller):
+class ImagesMonitor(SafeThread, ListItemInfoGetter, HomeWindowPropertySetter, ImageManipulations, Poller):
     _cond_on_disabled = (
         "!Skin.HasSetting(TMDbHelper.Service) + "
         "!Skin.HasSetting(TMDbHelper.EnableCrop) + "
@@ -169,7 +170,7 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, ImageManipulations, Poller):
 
     @kodi_try_except('lib.monitor.imgmon.on_listitem')
     def on_listitem(self):
-        with self._parent.mutex_lock:
+        with self._parent.image_work_lock:
             self.update_artwork()
 
     def update_artwork(self, forced=False):
@@ -260,7 +261,7 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, ImageManipulations, Poller):
         self.reset_current_item()  # Reset current item so that it will retrigger lookup on return to previous window
         for k in tuple(self.properties):
             self.del_property(k)
-        self._on_idle(POLL_MIN_INCREMENT)
+        self._on_idle(self.clear_increment)
 
     def run(self):
         self.poller()

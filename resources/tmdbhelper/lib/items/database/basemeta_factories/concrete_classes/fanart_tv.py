@@ -14,6 +14,7 @@ class FanartTV(ItemDetailsList):
 
 class FanartTVType(ArtworkDetailsMixin, FanartTV):
     conditions = 'parent_id=? AND type=? ORDER BY likes DESC LIMIT 1'  # WHERE conditions
+    stored_keys = ('type', 'iso_language')  # fanart_tv has no iso_country column
 
     def get_cached_data_by_language(self):
         # Override country lookup as fanart tv only has language

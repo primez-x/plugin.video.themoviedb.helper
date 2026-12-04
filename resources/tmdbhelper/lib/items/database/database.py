@@ -45,7 +45,7 @@ class ItemDetailsDatabase(Database):
         super().__init__(filename=self.cache_filename)
 
     # DB version must be max of table_version
-    database_version = 43
+    database_version = 46
 
     database_changes = {
         21: (),
@@ -109,6 +109,18 @@ class ItemDetailsDatabase(Database):
         43: (
             'DROP TABLE IF EXISTS simplecache',
             'DROP TABLE IF EXISTS lactivities',
+        ),
+        44: (),
+        45: (),
+        46: (
+            # Each column is the first column of a PRIMARY KEY or UNIQUE index that SQLite already keeps.
+            # castmember_tmdb_id_x and crewmember_tmdb_id_x stay: the person TV credit lists group and limit
+            # rows in the order of that index, so a different index changes which shows some people list.
+            'DROP INDEX IF EXISTS baseitem_id_x',
+            'DROP INDEX IF EXISTS person_id_x',
+            'DROP INDEX IF EXISTS collection_id_x',
+            'DROP INDEX IF EXISTS belongs_id_x',
+            'DROP INDEX IF EXISTS certification_iso_country_x',
         ),
     }
 

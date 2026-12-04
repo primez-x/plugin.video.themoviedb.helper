@@ -31,9 +31,9 @@ class DirectCallAutoInfoDialog:
         from jurialmunkey.parser import parse_paramstring, reconfigure_legacy_params
         return reconfigure_legacy_params(**parse_paramstring(self.paramstring))
 
-    @property
+    @cached_property
     def listitem(self):
-        return self.get_listitem()
+        return self.get_listitem()  # Build once: the caller checks the item before open_dialog() shows the item
 
     @busy_decorator
     def get_listitem(self):

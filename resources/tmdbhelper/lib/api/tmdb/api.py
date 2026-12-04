@@ -107,8 +107,10 @@ class TMDbAPI(NoCacheRequestAPI):
             if len(path) >= 2 and path[0] == 'episode' and path[1].isascii() and path[1].isdigit():
                 tmdbtype, path = 'episode', path[2:]
         if path:
-            endpoint = TMDb.append_to_response_endpoints.get('/'.join(path))
-            if not endpoint or tmdbtype not in endpoint[1]:
+            path = '/'.join(path)
+            endpoint = TMDb.append_to_response_endpoints.get(path)
+            tmdbtypes = endpoint[1] if endpoint else TMDb.detail_list_endpoints.get(path)
+            if not tmdbtypes or tmdbtype not in tmdbtypes:
                 return
         return sha256(request.encode('utf-8')).hexdigest()
 
@@ -119,9 +121,12 @@ class TMDbAPI(NoCacheRequestAPI):
             return response
         if response.status_code == 200:
             # Clear both properties without a memo lookup, including after forced requests.
+            # Clear only properties that are set: most items were never missing.
             cache = self.missing_metadata_cache
             for field in ('expr', 'data'):
-                cache.del_window_property(f'{cache._sc_name}_{field}_{key}')
+                name = f'{cache._sc_name}_{field}_{key}'
+                if cache.get_window_property(name):
+                    cache.del_window_property(name)
         elif response.status_code == 404:
             try:
                 data = response.json()
@@ -157,12 +162,16 @@ class TMDb(TMDbAPI):
         'movie_credits': (ATR_STANDARD, ('person', )),
         'tv_credits': (ATR_STANDARD, ('person', )),
         'credits': (ATR_EXTENDED, ('movie', 'episode', )),
-        'keywords': (ATR_EXTENDED, ('movie', 'tv', )),
-        'reviews': (ATR_EXTENDED, ('movie', 'tv', )),
         'videos': (ATR_EXTENDED, ('movie', 'tv', 'season', 'episode', )),
         'watch/providers': (ATR_EXTENDED, ('movie', 'tv', 'season', )),
         'aggregate_credits': (ATR_EXTENDED, ('tv', 'season', )),
         'translations': (ATR_LANGUAGE, ('person', 'movie', 'tv', 'season', 'episode', 'collection')),
+    }
+
+    # Detail endpoints that lists request on their own. Item details do not use them, so they are not appended.
+    detail_list_endpoints = {
+        'keywords': ('movie', 'tv', ),
+        'reviews': ('movie', 'tv', ),
     }
 
     def get_append_to_response(self, tmdbtype, extended=False, language=False):
@@ -175,7 +184,7 @@ class TMDb(TMDbAPI):
 
     api_name = 'TMDb'
 
-    @property
+    @cached_property
     def tmdb_database(self):
         from tmdbhelper.lib.query.database.database import FindQueriesDatabase
         tmdb_database = FindQueriesDatabase()

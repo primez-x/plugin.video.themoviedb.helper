@@ -51,9 +51,9 @@ class FindQueriesDatabaseIdentifier:
     def get_identifier(self, item_id):
         # Primez: per-item expiry so a wrong fuzzy match is not kept forever;
         # rows written before per-item expiry existed count as expired.
-        if self.is_expired(f'{TABLE}.{item_id}'):
-            return None
         with self.access.connection.open():
+            if self.is_expired(f'{TABLE}.{item_id}'):
+                return None
             data = self.get_all_values(TABLE, KEYS, values=(item_id, ), conditions='id=?')
         return (
             IdentifierTuple(item_id, data[0]['tmdb_id'], data[0]['tmdb_type'])

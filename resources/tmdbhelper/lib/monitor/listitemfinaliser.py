@@ -76,8 +76,12 @@ class ListItemMonitorFinaliser:
         return self.service_monitor.update_monitor
 
     @property
-    def mutex_lock(self):
-        return self.service_monitor.mutex_lock
+    def image_work_lock(self):
+        return self.service_monitor.image_work_lock
+
+    @property
+    def container_lock(self):
+        return self.service_monitor.container_lock
 
     @property
     def images_monitor(self):
@@ -94,7 +98,7 @@ class ListItemMonitorFinaliser:
     def artwork(self):
         if not self.item.is_same_item:  # Dont bother getting if item changed before reached
             return
-        with self.mutex_lock:  # Primez: Image thread holds same lock so dont process same temp files concurrently
+        with self.image_work_lock:  # Primez: Image thread holds same lock so dont process same temp files concurrently
             if not self.item.is_same_item:  # Primez: Item may have changed while waiting for lock
                 return
             artwork = self.images_monitor.update_artwork(forced=True) or {}
@@ -178,11 +182,11 @@ class ListItemMonitorFinaliser:
         if not self.initial_checks():
             return
 
-        # Set artwork to monitor as priority
-        self.start_process_artwork()
-
-        # Set some basic details next
+        # Set the focused item details first: they need no downloads or image work
         self.start_process_default()
+
+        # Start the artwork thread next
+        self.start_process_artwork()
 
         # Set ratings
         self.start_process_ratings()
@@ -191,15 +195,15 @@ class ListItemMonitorFinaliser:
 class ListItemMonitorFinaliserContainerMethod(ListItemMonitorFinaliser):
 
     def start_process_default(self):
-        with self.mutex_lock:
+        with self.container_lock:
             self.add_item_listcontainer(self.listitem)  # Add item to container
 
     def set_ratings(self, ratings):
-        with self.mutex_lock:
+        with self.container_lock:
             self.listitem.setProperties(ratings)
 
     def set_artwork(self, artwork):
-        with self.mutex_lock:
+        with self.container_lock:
             self.listitem.setArt(artwork)
 
     def initial_checks(self):

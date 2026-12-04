@@ -11,7 +11,7 @@ from tmdbhelper.lib.monitor.imgmon import ImagesMonitor  # noqa: E402
 class Parent:
     def __init__(self):
         self.update_monitor = kodistubs.sys.modules['xbmc'].Monitor()
-        self.mutex_lock = threading.Lock()
+        self.image_work_lock = threading.Lock()
 
 
 class FakeImagesMonitor(ImagesMonitor):
@@ -157,7 +157,7 @@ class IdleRefreshTest(unittest.TestCase):
 
 
 class FinaliserLockTest(unittest.TestCase):
-    def test_forced_artwork_update_holds_service_lock(self):
+    def test_forced_artwork_update_holds_image_work_lock(self):
         from tmdbhelper.lib.monitor.listitemfinaliser import ListItemMonitorFinaliserWindowMethod
 
         lock = threading.Lock()
@@ -172,7 +172,7 @@ class FinaliserLockTest(unittest.TestCase):
                 return {}
 
         class Service:
-            mutex_lock = lock
+            image_work_lock = lock
             images_monitor = Images()
 
         class Functions:

@@ -2143,8 +2143,8 @@ msgstr "Lokalizacja bazy danych pamięci podręcznej"
 
 #: /resources/settings.xml
 msgctxt "#32410"
-msgid "Max concurrent threads (0 is unlimited)"
-msgstr "Maks. liczba jednoczesnych wątków (0 - bez limitu)"
+msgid "Max concurrent threads (0 uses 8)"
+msgstr ""
 
 #: /resources/lib/items/basedir.py
 msgctxt "#32411"

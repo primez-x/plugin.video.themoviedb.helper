@@ -8,6 +8,8 @@ import json
 import math
 import hashlib
 import random
+import time
+from functools import lru_cache
 from xbmc import getCacheThumbName, skinHasImage, Monitor, sleep
 from tmdbhelper.lib.addon.plugin import get_infolabel, get_setting, get_condvisibility, ADDONDATA
 from jurialmunkey.window import WindowPropertySetter
@@ -60,11 +62,16 @@ def md5hash(value):
     return hashlib.md5(value).hexdigest()
 
 
+TOUCH_INTERVAL = 60 * 60 * 24  # The prune keeps files used in the last 30 days, so one mtime update a day is enough
+
+
 def _touch_file(path):
     # Primez: mark a cached derivative as used so the maintenance prune
     # (which deletes by mtime) only removes files nobody has needed lately.
     try:
-        os.utime(xbmcvfs.translatePath(path), None)
+        path = xbmcvfs.translatePath(path)
+        if os.stat(path).st_mtime < time.time() - TOUCH_INTERVAL:
+            os.utime(path, None)
     except OSError:
         pass
 
@@ -82,7 +89,9 @@ def _imageopen_bytes(image_bytes):
     return Image.open(io.BytesIO(image_bytes))
 
 
-def _add_corners(image, destination, radius=40, aa_factor=4):
+@lru_cache(maxsize=8)
+def _corner_masks(radius, aa_factor):
+    """ Anti-aliased corner masks (top left, bottom left, top right, bottom right) for one radius """
     global ImageDraw
     if ImageDraw is None:
         from PIL import ImageDraw
@@ -90,8 +99,6 @@ def _add_corners(image, destination, radius=40, aa_factor=4):
     global Image
     if Image is None:
         from PIL import Image
-
-    image = image.copy()
 
     diameter = radius * 2
     aaresize = diameter * aa_factor
@@ -103,12 +110,29 @@ def _add_corners(image, destination, radius=40, aa_factor=4):
 
     circle = circle.resize((diameter, diameter), Image.LANCZOS)
 
+    return (
+        circle.crop((0, 0, radius, radius)),
+        circle.crop((0, radius, radius, diameter)),
+        circle.crop((radius, 0, diameter, radius)),
+        circle.crop((radius, radius, diameter, diameter)),
+    )
+
+
+def _add_corners(image, destination, radius=40, aa_factor=4):
+    global Image
+    if Image is None:
+        from PIL import Image
+
+    image = image.copy()
+
+    top_left, bottom_left, top_right, bottom_right = _corner_masks(radius, aa_factor)
+
     alpha = Image.new('L', image.size, "white")
     w, h = image.size
-    alpha.paste(circle.crop((0, 0, radius, radius)), (0, 0))
-    alpha.paste(circle.crop((0, radius, radius, diameter)), (0, h - radius))
-    alpha.paste(circle.crop((radius, 0, diameter, radius)), (w - radius, 0))
-    alpha.paste(circle.crop((radius, radius, diameter, diameter)), (w - radius, h - radius))
+    alpha.paste(top_left, (0, 0))
+    alpha.paste(bottom_left, (0, h - radius))
+    alpha.paste(top_right, (w - radius, 0))
+    alpha.paste(bottom_right, (w - radius, h - radius))
     image.putalpha(alpha)
 
     _saveimage(image, destination, 'PNG', compress_level=1)  # Primez: Needs alpha so keep PNG but use fast compression
@@ -280,8 +304,11 @@ class ImageFunctions(SafeThread, WindowPropertySetter):
     def run(self):
         if not self.save_prop or not self.func:
             return
-        output = self.func(self.image) if self.image else None
-        self.set_properties(output)
+        self.set_properties(self.get_output())
+
+    def get_output(self):
+        """ Make the image without setting the properties, so the caller can check the item first """
+        return self.func(self.image) if self.image else None
 
     def set_properties(self, output):
         if not output:
@@ -314,7 +341,7 @@ class ImageFunctions(SafeThread, WindowPropertySetter):
                     # We'll probably be okay with single channel texture since Kodi now handles these better
                     img = img.crop(img.getbbox())
                 img.thumbnail(self.crop_size)
-                _saveimage(img, destination)
+                _saveimage(img, destination, compress_level=1)  # Same pixels as the default level, much faster to encode
                 _closeimage(img, targetfile)
 
             return destination
@@ -366,6 +393,8 @@ class ImageFunctions(SafeThread, WindowPropertySetter):
                     return destination
             img, targetfile = _openimage(source, self.save_path, filename)
             try:
+                # JPEG: decode only the luminance at the smallest scale that thumbnail() would use
+                img.draft('L', (self.desaturate_size[0] * 2, self.desaturate_size[1] * 2))
                 img.thumbnail(self.desaturate_size)
                 has_alpha = 'A' in img.getbands() or 'transparency' in img.info
                 img = img.convert('LA' if has_alpha else 'L')

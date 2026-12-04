@@ -2129,8 +2129,8 @@ msgstr "موقع قاعدة بيانات التخزين المؤقت"
 
 #: resources/settings.xml
 msgctxt "#32410"
-msgid "Max concurrent threads (0 is unlimited)"
-msgstr "الحد الأقصى للخيوط المتزامنة (0 غير محدود)"
+msgid "Max concurrent threads (0 uses 8)"
+msgstr ""
 
 #: resources/lib/items/basedir.py
 msgctxt "#32411"

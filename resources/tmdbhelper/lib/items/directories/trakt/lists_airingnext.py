@@ -51,7 +51,9 @@ class ListAiringNextProperties(ListSliceProperties):
         from tmdbhelper.lib.addon.thread import ParallelThread
 
         class ParallelThreadLimited(ParallelThread):
-            max_thread = min((40, ParallelThread.thread_max or 40))
+            @property
+            def thread_max(self):
+                return min((40, super().thread_max))  # 0 uses the default pool size
 
         with ParallelThreadLimited(self.seed_items, self.get_threaded_item) as pt:
             item_queue = pt.queue

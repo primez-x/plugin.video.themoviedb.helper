@@ -56,7 +56,6 @@ class TraktPlayData():
 
     @is_sync
     def pre_sync_join(self):
-        try:
-            self._pre_sync.join()
-        except AttributeError:
-            return
+        pre_sync, self._pre_sync = getattr(self, '_pre_sync', None), None  # Join once: a thread that failed to start runs on join
+        if pre_sync:
+            pre_sync.join()

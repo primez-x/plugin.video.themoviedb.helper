@@ -5,7 +5,6 @@
 BASEITEM_COLUMNS = {
     'id': {
         'data': 'TEXT PRIMARY KEY',
-        'indexed': True
     },
     'mediatype': {
         'data': 'TEXT',
@@ -247,7 +246,6 @@ BELONGS_COLUMNS = {
     'id': {
         'data': 'TEXT',
         'foreign_key': 'baseitem(id)',
-        'indexed': True,
         'unique': True,
     },
     'parent_id': {
@@ -261,7 +259,6 @@ BELONGS_COLUMNS = {
 COLLECTION_COLUMNS = {
     'id': {
         'data': 'TEXT PRIMARY KEY',
-        'indexed': True,
         'foreign_key': 'baseitem(id)',
     },
     'tmdb_id': {
@@ -378,7 +375,6 @@ PERSON_COLUMNS = {
     'id': {
         'data': 'TEXT PRIMARY KEY',
         'foreign_key': 'baseitem(id)',
-        'indexed': True,
         'unique': True,
     },
     'tmdb_id': {
@@ -423,7 +419,6 @@ CERTIFICATION_COLUMNS = {
     'iso_country': {
         'data': 'TEXT',
         'unique': True,
-        'indexed': True,
     },
     'iso_language': {
         'data': 'TEXT',

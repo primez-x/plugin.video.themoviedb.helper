@@ -2142,8 +2142,8 @@ msgstr "Posizione database cache"
 
 #: /resources/settings.xml
 msgctxt "#32410"
-msgid "Max concurrent threads (0 is unlimited)"
-msgstr "Numero massimo di thread concorrenti (0 è illimitato)"
+msgid "Max concurrent threads (0 uses 8)"
+msgstr ""
 
 #: /resources/lib/items/basedir.py
 msgctxt "#32411"

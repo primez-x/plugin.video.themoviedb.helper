@@ -135,6 +135,11 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
     def only_unaired(self):
         return boolean(self.parent_params.get('only_unaired'))
 
+    @property
+    def infoproperties_additions(self):
+        """ Container properties for each item. Each item gets a new dict: the ListItem class default is shared """
+        return {'widget': self.plugin_category, **self.property_params}
+
     def make_item(self, li):
         if not li:
             return
@@ -142,6 +147,7 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
         def finalise_next_page():
             li.params['cacheonly'] = self.is_cacheonly
             li.params['plugin_category'] = self.plugin_category  # Carry the plugin category to next page in plugin:// path
+            li.infoproperties_additions = self.infoproperties_additions
             return li.finalise(context_settings=self.context_settings, build_context_menu=not self.is_widget)
 
         def finalise_mediaitem():
@@ -164,8 +170,7 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
 
             li.context_additions = self.context_additions
             li.thumb_override = self.thumb_override
-            li.infoproperties_additions['widget'] = self.plugin_category
-            li.infoproperties_additions.update(self.property_params)
+            li.infoproperties_additions = self.infoproperties_additions
 
             return li.finalise(context_settings=self.context_settings, build_context_menu=not self.is_widget)
 
@@ -286,28 +291,15 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
 
         with TimerList(self.timer_lists, 'total', logging=self.log_timers):
             self.trakt_playdata.pre_sync_start(**self.params)
+            try:
+                items, is_finished = self.get_directory_with_sync(items_only=items_only, build_items=build_items)
+            finally:
+                self.trakt_playdata.pre_sync_join()  # Never leave the sync thread running after the directory returns
 
-            items = self.get_directory_items()
+        if not is_finished:
+            return items
 
-            if not items:
-                return
-
-            if not build_items:
-                return items
-
-            self.property_params.update(self.set_params_to_container())
-            self.plugin_category = self.params.get('plugin_category') or self.plugin_category
-
-            with TimerList(self.timer_lists, '--sync', log_threshold=0.001, logging=self.log_timers):
-                self.trakt_playdata.pre_sync_join()
-
-            with TimerList(self.timer_lists, 'add_items', logging=self.log_timers):
-                items = self.build_items(items)
-                if items_only:
-                    return items
-                self.add_items(items)
-            self.finish_container()
-
+        # The report runs after the total timer stops, so the report includes the total time
         if self.log_timers:
             from tmdbhelper.lib.files.futils import write_to_file
             from tmdbhelper.lib.addon.logger import log_timer_report
@@ -320,6 +312,30 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
 
         if self.container_refresh:
             executebuiltin('Container.Refresh')
+
+    def get_directory_with_sync(self, items_only=False, build_items=True):
+        """ Returns (items, is_finished). is_finished is True after the items go to the Kodi container """
+        items = self.get_directory_items()
+
+        if not items:
+            return None, False
+
+        if not build_items:
+            return items, False
+
+        self.property_params.update(self.set_params_to_container())
+        self.plugin_category = self.params.get('plugin_category') or self.plugin_category
+
+        with TimerList(self.timer_lists, '--sync', log_threshold=0.001, logging=self.log_timers):
+            self.trakt_playdata.pre_sync_join()
+
+        with TimerList(self.timer_lists, 'add_items', logging=self.log_timers):
+            items = self.build_items(items)
+            if items_only:
+                return items, False
+            self.add_items(items)
+        self.finish_container()
+        return None, True
 
 
 class ContainerDirectory(ContainerDirectoryCommon):

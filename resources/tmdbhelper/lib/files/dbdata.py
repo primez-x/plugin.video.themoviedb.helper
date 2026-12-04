@@ -3,12 +3,26 @@
 from tmdbhelper.lib.addon.logger import kodi_log, TimerFunc
 from tmdbhelper.lib.addon.plugin import get_setting, get_version
 from tmdbhelper.lib.files.futils import FileUtils
+from contextlib import contextmanager
 import re
 import sqlite3
 
 
 DEFAULT_TABLE = 'simplecache'
 DATABASE_NAME = 'database_07'
+VACUUM_FREE_RATIO = 0.20  # VACUUM rewrites the whole file, so VACUUM only when this share of pages is free
+
+
+def vacuum_if_fragmented(connection, name, ratio=VACUUM_FREE_RATIO):
+    """ VACUUM the database of connection only when free pages are more than ratio of the file """
+    page_count = connection.execute('PRAGMA page_count').fetchone()[0]
+    freelist_count = connection.execute('PRAGMA freelist_count').fetchone()[0]
+    if not page_count or freelist_count / page_count <= ratio:
+        kodi_log(f'CACHE: Skip VACUUM {name}: {freelist_count} of {page_count} pages free', 1)
+        return False
+    kodi_log(f'CACHE: VACUUM {name}: {freelist_count} of {page_count} pages free', 1)
+    connection.execute('VACUUM')
+    return True
 
 
 class DatabaseCore:
@@ -67,16 +81,22 @@ class DatabaseCore:
             self.init_database()
             return
 
-    def set_pragmas(self, connection):
+    def set_pragmas(self, connection, persistent=False, create=False):
         cursor = connection.cursor()
         try:
             cursor.execute("PRAGMA synchronous=NORMAL")
-            cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA foreign_keys=ON")
-            # CoreELEC runs Kodi's Python process as ARM32. Cap mmap at
-            # 16 MiB per connection to preserve fast reads without the
-            # address-space pressure caused by the previous 256 MiB setting.
-            cursor.execute("PRAGMA mmap_size=16777216")
+            cursor.execute("PRAGMA temp_store=MEMORY")
+            if create:
+                # The database file keeps WAL mode, so only the session initialisation sets WAL mode.
+                cursor.execute("PRAGMA journal_mode=WAL")
+            if persistent:
+                # CoreELEC runs Kodi's Python process as ARM32. Cap mmap at
+                # 16 MiB per connection to preserve fast reads without the
+                # address-space pressure caused by the previous 256 MiB setting.
+                # Only connections that run many queries use mmap: a one-shot
+                # connection pays the map and unmap cost for one query.
+                cursor.execute("PRAGMA mmap_size=16777216")
         finally:
             cursor.close()
         return connection
@@ -102,7 +122,7 @@ class DatabaseCore:
                 self.kodi_log(f'CACHE: Initialising...\n{self._db_file}\n{self._sc_name}', 1)
                 connection = sqlite3.connect(self._db_file, timeout=self._db_timeout)
                 with connection:
-                    self.set_pragmas(connection)
+                    self.set_pragmas(connection, create=True)
                     self.create_database_execute(connection)
             return True
         except Exception as error:
@@ -112,13 +132,13 @@ class DatabaseCore:
             if connection:
                 connection.close()
 
-    def get_database(self, read_only=False, log_level=1):
+    def get_database(self, read_only=False, log_level=1, persistent=False):
         timeout = self._db_read_timeout if read_only else self._db_timeout
         connection = None
         try:
             connection = sqlite3.connect(self._db_file, timeout=timeout)
             connection.row_factory = sqlite3.Row
-            return self.set_pragmas(connection)
+            return self.set_pragmas(connection, persistent=persistent)
         except Exception as error:
             if connection:
                 connection.close()
@@ -172,6 +192,45 @@ class DatabaseCore:
     def execute_sql_and_close(self, query, data=None, read_only=False):
         cursor = self.execute_sql(query, data=data, read_only=read_only)
         self.close_cursor(cursor, close_connection=True)
+
+    @contextmanager
+    def write_connection(self, connection=None, raise_errors=True):
+        """
+        Run several statements on one connection in one transaction.
+        Uses the given connection when the caller already has one open. Errors on that connection always go to the caller.
+        Yields None when the database cannot open.
+        On an error, logs the error and rolls back the transaction.
+        Then raises the error again if raise_errors, so the caller does not treat a rolled back write as a success.
+        """
+        if connection is not None:
+            yield connection
+            return
+        database_connection = self.get_database()
+        if not database_connection:
+            yield None
+            return
+        try:
+            with database_connection:
+                yield database_connection
+        except Exception as database_exception:
+            self.kodi_log(f'CACHE: database WRITE ERROR! -- {database_exception}\n{self._sc_name}', 2)
+            if raise_errors:
+                raise
+        finally:
+            database_connection.close()
+
+    def vacuum_if_fragmented(self, ratio=VACUUM_FREE_RATIO):
+        """ VACUUM only when free pages are more than ratio of the file. Returns True after a VACUUM """
+        connection = self.get_database()
+        if not connection:
+            return False
+        try:
+            return vacuum_if_fragmented(connection, self._db_file, ratio)
+        except Exception as database_exception:
+            self.kodi_log(f'CACHE: VACUUM ERROR! -- {database_exception}\n{self._sc_name}', 2)
+            return False
+        finally:
+            connection.close()
 
     @property
     def database_tables(self):
@@ -406,33 +465,32 @@ class DatabaseMethod:
 
     def set_item_values(self, table=DEFAULT_TABLE, item_id=None, keys=(), values=(), connection=None):
         """ Create a new row at id=item_id (or update if it exists) and then update null values with new data """
-        self.create_item(
-            table=table,
-            item_id=item_id,
-            connection=connection)
-
-        cursor = self.execute_sql(
-            DatabaseStatements.update_if_null(table, keys),
-            data=(*values, item_id, ),
-            connection=connection)
-        if not connection and cursor:
-            self.close_cursor(cursor, close_connection=True)
+        with self.write_connection(connection, raise_errors=False) as connection:  # A failed cache write only logs
+            if connection is None:
+                return
+            self.create_item(
+                table=table,
+                item_id=item_id,
+                connection=connection)
+            self.execute_sql(
+                DatabaseStatements.update_if_null(table, keys),
+                data=(*values, item_id, ),
+                connection=connection)
 
     def set_many_values(self, table=DEFAULT_TABLE, keys=(), data=None, connection=None):
         """ data={item_id: ((key, value), (key, value))} """
-
-        # Create new rows if items dont exist
-        self.create_many_items(
-            table=table,
-            item_ids=[item_id for item_id in data.keys()],
-            connection=connection)
-
-        cursor = self.execute_sql(
-            DatabaseStatements.update_if_null(table, keys),
-            data=[(*values, item_id, ) for item_id, values in data.items()],
-            connection=connection)
-        if not connection and cursor:
-            self.close_cursor(cursor, close_connection=True)
+        with self.write_connection(connection, raise_errors=False) as connection:  # A failed cache write only logs
+            if connection is None:
+                return
+            # Create new rows if items dont exist
+            self.create_many_items(
+                table=table,
+                item_ids=[item_id for item_id in data.keys()],
+                connection=connection)
+            self.execute_sql(
+                DatabaseStatements.update_if_null(table, keys),
+                data=[(*values, item_id, ) for item_id, values in data.items()],
+                connection=connection)
 
     def del_column_values(self, table=DEFAULT_TABLE, keys=(), item_type=None, connection=None):
         cursor = self.execute_sql(

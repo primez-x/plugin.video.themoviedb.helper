@@ -3,6 +3,8 @@ from tmdbhelper.lib.addon.logger import kodi_try_except, kodi_log
 from tmdbhelper.lib.files.futils import validate_join
 from tmdbhelper.lib.api.contains import CommonContainerAPIs
 from jurialmunkey.window import WindowPropertySetter
+import threading
+import xbmcgui
 import xbmcvfs
 import json
 
@@ -15,6 +17,23 @@ TVDB_AWARDS_KEYS = {
     'Primetime Emmy Awards': 'emmy',
     'Screen Actors Guild Awards': 'sag',
     'BAFTA Awards': 'bafta'}
+
+
+_awards_data = None  # Awards data read once for the process and shared by every monitor (read only)
+
+
+def get_awards_data():
+    global _awards_data
+    if _awards_data is not None:
+        return _awards_data
+    try:
+        filepath = validate_join('special://home/addons/plugin.video.themoviedb.helper/resources/jsondata/', 'awards.json')
+        with xbmcvfs.File(filepath, 'r') as file:
+            _awards_data = json.load(file)
+        return _awards_data
+    except (IOError, json.JSONDecodeError):
+        kodi_log('ERROR: Failed to load awards data!')
+        return {'movie': {}, 'tv': {}}
 
 
 class CommonMonitorDetails(CommonContainerAPIs):
@@ -32,13 +51,7 @@ class CommonMonitorDetails(CommonContainerAPIs):
         return lidc
 
     def get_awards_data(self):
-        try:
-            filepath = validate_join('special://home/addons/plugin.video.themoviedb.helper/resources/jsondata/', 'awards.json')
-            with xbmcvfs.File(filepath, 'r') as file:
-                return json.load(file)
-        except (IOError, json.JSONDecodeError):
-            kodi_log('ERROR: Failed to load awards data!')
-            return {'movie': {}, 'tv': {}}
+        return get_awards_data()
 
     @kodi_try_except('lib.monitor.common get_tmdb_id')
     def get_tmdb_id(self, tmdb_type, imdb_id=None, query=None, year=None, episode_year=None):
@@ -220,7 +233,45 @@ class CommonMonitorItem:
             self.clear_property(k)
 
 
-class CommonMonitorFunctions(WindowPropertySetter, CommonMonitorDetails):
+class _HomeWindowHandle(threading.local):
+    """ The Window(10000) handle of one thread. The monitor threads do not share one handle """
+    window = None
+    generation = 0
+
+
+_home_window_handle = _HomeWindowHandle()
+_home_window_generation = 0  # reset_home_window() changes the value, so each thread makes a fresh handle
+
+
+def get_home_window():
+    """ Return the Window(10000) handle of the calling thread, or None when Kodi cannot give a handle """
+    handle, generation = _home_window_handle, _home_window_generation
+    if handle.window is not None and handle.generation == generation:
+        return handle.window
+    try:
+        window = xbmcgui.Window(10000)
+    except RuntimeError:
+        return
+    handle.window, handle.generation = window, generation
+    return window
+
+
+def reset_home_window():
+    """ Drop the Window(10000) handle of every thread. Call when the service starts or after a handle error """
+    global _home_window_generation
+    _home_window_generation += 1
+
+
+class HomeWindowPropertySetter(WindowPropertySetter):
+    """ Reuse the Window(10000) handle of the thread for every Home window property read and write """
+
+    def get_window(self, use_current_window=False, get_dialog=False):
+        if use_current_window or self.window_id != 10000:
+            return super().get_window(use_current_window, get_dialog)
+        return get_home_window()
+
+
+class CommonMonitorFunctions(HomeWindowPropertySetter, CommonMonitorDetails):
     def __init__(self):
         self.cur_item_instance = None
         self.pre_item_instance = None

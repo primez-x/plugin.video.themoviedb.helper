@@ -1,3 +1,4 @@
+from functools import lru_cache
 from jurialmunkey.ftools import cached_property
 from tmdbhelper.lib.items.database.mappings import ItemMapperMethods
 from tmdbhelper.lib.items.database.itemmeta_factories.concrete_classes.baseclass import BaseItem
@@ -202,15 +203,14 @@ class MediaItemArtworkRoutes:
             + self.get_art_list_null(allow_ftv=True) \
             + self.get_art_list_null(allow_tmdb=True)
 
-    @property
-    def base_configured_routes(self):
-        if not get_setting('fanarttv_lookup'):
+    def get_base_configured_routes(self, fanarttv_lookup, language_lookup, fanarttv_prefer):
+        if not fanarttv_lookup:
             return self.get_art_list(allow_tmdb=True)
-        if not get_setting('language_lookup'):
-            if get_setting('fanarttv_prefer'):
+        if not language_lookup:
+            if fanarttv_prefer:
                 return self.get_art_list_ftv_preferred()
             return self.get_art_list_tmdb_preferred()
-        if not get_setting('fanarttv_prefer'):
+        if not fanarttv_prefer:
             return self.get_art_list_tmdb_language()
         return self.get_art_list_ftv_language()
 
@@ -220,7 +220,20 @@ class MediaItemArtworkRoutes:
 
     @property
     def configured_routes(self):
-        return self.user_configured_routes + self.base_configured_routes
+        return get_configured_art_routes(
+            self.parent_type,
+            get_setting('fanarttv_lookup'),
+            get_setting('language_lookup'),
+            get_setting('fanarttv_prefer'))
+
+
+@lru_cache(maxsize=None)
+def get_configured_art_routes(parent_type, fanarttv_lookup, language_lookup, fanarttv_prefer):
+    """ Build the artwork route order once for each parent type and settings combination """
+    routes = MediaItemArtworkRoutes(parent_type)
+    return tuple(
+        routes.user_configured_routes
+        + routes.get_base_configured_routes(fanarttv_lookup, language_lookup, fanarttv_prefer))
 
 
 class MediaItem(BaseItem):

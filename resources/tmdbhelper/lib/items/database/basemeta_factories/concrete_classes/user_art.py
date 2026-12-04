@@ -20,6 +20,11 @@ class UserArt(ItemDetailsList):
     def image_path_func(self, v):
         return v
 
+    def get_cached_data(self):
+        if not self.has_stored_rows():
+            return []
+        return super().get_cached_data()
+
 
 class UserArtPoster(UserArt):
     artwork_type = 'poster'

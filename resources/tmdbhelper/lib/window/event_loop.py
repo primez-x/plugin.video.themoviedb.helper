@@ -43,7 +43,7 @@ class EventLoop():
         kodi_log(f'Window Manager [EVENTS] _on_add [ ]', 2)
         self.position += 1
         self.set_properties(self.position, window.get_property(PREFIX_ADDPATH))
-        window.wait_for_property(PREFIX_ADDPATH, None, True, poll=0.3)  # Clear property before continuing
+        window.wait_for_property(PREFIX_ADDPATH, None, True, poll=0.05)  # Clear property before continuing
         kodi_log(f'Window Manager [EVENTS] _on_add [X]', 2)
 
     def _on_rem(self):
@@ -56,11 +56,11 @@ class EventLoop():
     def _on_back(self):
         kodi_log(f'Window Manager [EVENTS] _on_back [ ]', 2)
         name = f'{PREFIX_PATH}{self.position}'
-        window.wait_for_property(name, None, True, poll=0.3)
+        window.wait_for_property(name, None, True, poll=0.05)
         kodi_log(f'Window Manager [EVENTS] _on_back [X]', 2)
         return self._on_rem() if self.position > 1 else self._call_exit(True)
 
-    def _on_change_window(self, poll=0.3):
+    def _on_change_window(self, poll=0.05):
         kodi_log(f'Window Manager [EVENTS] _on_change_window', 2)
         # Close the info dialog first before doing anything
         if window.is_visible(ID_VIDEOINFO):
@@ -103,7 +103,7 @@ class EventLoop():
         control_list.reset()
 
         # Wait for the container to update before doing anything
-        if not window.wait_until_updated(container_id=CONTAINER_ID, instance_id=self.window_id):
+        if not window.wait_until_updated(container_id=CONTAINER_ID, instance_id=self.window_id, poll=0.1):
             return False
 
         # Open the info dialog
@@ -111,7 +111,7 @@ class EventLoop():
         _window.setFocus(control_list)
         executebuiltin(f'SetFocus({CONTAINER_ID},0,absolute)')
         executebuiltin('Action(Info)')
-        if not window.wait_until_active(ID_VIDEOINFO, self.window_id):
+        if not window.wait_until_active(ID_VIDEOINFO, self.window_id, poll=0.1):
             return False
 
         return True
@@ -135,7 +135,7 @@ class EventLoop():
         direct.open()
         kodi_log(f'Window Manager [EVENTS] _on_change_direct direct.open() [X]', 2)
 
-        if not window.wait_until_active(ID_VIDEOINFO, self.window_id, poll=0.5):
+        if not window.wait_until_active(ID_VIDEOINFO, self.window_id, poll=0.1):
             kodi_log(f'Window Manager [EVENTS] _on_change_direct direct.open() TIMEOUT!', 2)
             return False
 

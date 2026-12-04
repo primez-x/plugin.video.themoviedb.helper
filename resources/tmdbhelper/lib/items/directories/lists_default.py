@@ -83,6 +83,11 @@ class ListProperties:
     dbid_sorted = False
     pagination = False
     is_cacheonly = True
+    trakt_api_getter = None  # Returns the TraktAPI of the container. Only Trakt lists call the getter
+
+    @cached_property
+    def trakt_api(self):
+        return self.trakt_api_getter() if self.trakt_api_getter else None
 
     @cached_property
     def query_database(self):
@@ -239,7 +244,7 @@ class ListDefault(ContainerDefaultCacheDirectory):
         list_properties.filters = self.filters
         list_properties.pagination = self.pagination
         list_properties.tmdb_api = self.tmdb_api
-        list_properties.trakt_api = self.trakt_api
+        list_properties.trakt_api_getter = lambda: self.trakt_api  # TraktAPI() checks authorisation, so TMDb lists skip TraktAPI()
         list_properties.is_cacheonly = self.is_cacheonly
         list_properties.class_name = f'{self.__class__.__name__}'
         return list_properties

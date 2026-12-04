@@ -1671,8 +1671,8 @@ msgstr "Розташування кешу бази даних"
 
 #: /resources/settings.xml
 msgctxt "#32410"
-msgid "Max concurrent threads (0 is unlimited)"
-msgstr "Кількість одночасних потоків (0 = необмежено)"
+msgid "Max concurrent threads (0 uses 8)"
+msgstr ""
 
 #: /resources/lib/items/basedir.py
 msgctxt "#32411"

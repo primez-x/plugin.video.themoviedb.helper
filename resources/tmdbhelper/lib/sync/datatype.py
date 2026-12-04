@@ -80,11 +80,11 @@ class DataType(SyncDataParentProperties):
     def last_activities_keys(self):
         return (self.last_activities_item_type, self.last_activities_key, )
 
-    def clear_columns(self, keys):
-        self.cache.del_column_values(keys=keys, item_type=self.item_type)
-        self.clear_child_columns(keys)
+    def clear_columns(self, keys, connection=None):
+        self.cache.del_column_values(keys=keys, item_type=self.item_type, connection=connection)
+        self.clear_child_columns(keys, connection=connection)
 
-    def clear_child_columns(self, keys):
+    def clear_child_columns(self, keys, connection=None):
         pass
 
     @property
@@ -124,23 +124,36 @@ class DataType(SyncDataParentProperties):
         item = self.get_syncitem(meta)
 
         self.dialog_progress_bg.update(40, message='Cleaning Data')
-        self.clear_columns(item.base_table_keys)
 
         # Successful sync without items returns an empty list
-        if not meta:
-            return True
+        data = None
+        if meta:
+            self.dialog_progress_bg.update(60, message='Configuring Data')
+            data = item.data
+            self.dialog_progress_bg.update(80, message='Updating Data')
 
-        self.dialog_progress_bg.update(60, message='Configuring Data')
-        data = item.data
-
-        self.dialog_progress_bg.update(80, message='Updating Data')
-        self.cache.set_many_values(keys=item.table_keys, data=data)
+        # Clear and write in one transaction: readers never see cleared columns without the new values
+        try:
+            with self.cache.write_connection() as connection:
+                if connection is None:
+                    return False
+                self.clear_columns(item.base_table_keys, connection=connection)
+                if meta:
+                    self.cache.set_many_values(keys=item.table_keys, data=data, connection=connection)
+        except Exception:  # write_connection logged the error and rolled back the transaction
+            return False
 
         return True
 
-    @mutexlock
     def sync(self, forced=False):
+        # Data that is current needs no lock, so the call does not wait for another sync to finish
         if not forced and not self.is_expired:
+            return
+        self.sync_locked(forced=forced)
+
+    @mutexlock
+    def sync_locked(self, forced=False):
+        if not forced and not self.is_expired:  # Another process can finish the sync while this one waits for the lock
             return
         if not self.sync_data():
             return
@@ -157,10 +170,10 @@ class DataTypeEpisodes:
             return 'movie'
         raise ValueError(f'Invalid item_type {self._item_type} for {self.method}')
 
-    def clear_child_columns(self, keys):
+    def clear_child_columns(self, keys, connection=None):
         if self.item_type == 'show':
-            self.cache.del_column_values(keys=keys, item_type='season')
-            self.cache.del_column_values(keys=keys, item_type='episode')
+            self.cache.del_column_values(keys=keys, item_type='season', connection=connection)
+            self.cache.del_column_values(keys=keys, item_type='episode', connection=connection)
 
     @property
     def last_activities_item_type(self):

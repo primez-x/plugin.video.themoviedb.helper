@@ -24,7 +24,7 @@ class EndsAfterPlayingFileMonitor(StoppedPlayerMonitor):
     def getPlayingFile(self):
         return 'plugin://plugin.video.example/movie.mp4'
 
-    def reset_player_item(self):
+    def isPlayingVideo(self):
         raise RuntimeError('Kodi is not playing any file')
 
 

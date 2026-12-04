@@ -38,7 +38,13 @@ class TraktStoredAccessToken:
 
     @cached_property
     def stored_authorization(self):
-        return self.winprop_traktusertoken or self.get_stored_authorization()
+        stored_authorization = self.winprop_traktusertoken
+        if stored_authorization:
+            return stored_authorization
+        stored_authorization = self.get_stored_authorization()
+        if stored_authorization:  # Later calls read the window property instead of parsing the setting again
+            self.winprop_traktusertoken = data_dumps(stored_authorization)
+        return stored_authorization
 
     def get_stored_authorization(self):
         try:
@@ -232,8 +238,17 @@ class TraktStoredAccessToken:
 
         return self.on_success()
 
+    @property
+    def is_current(self):
+        """ Valid token that a check already confirmed this session. Reads no network and takes no lock """
+        if not self.access_token or not self.refresh_token or not self.has_valid_token:
+            return False
+        return bool(get_timestamp(get_property('TraktIsAuth', is_type=float) or 0))
+
     @cached_property
     def authorization(self):
+        if self.is_current:  # Check again under the lock only when a refresh can be needed
+            return self.on_current()
         return self.get_refreshed_token()
 
     def logout(self):

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <addon id="plugin.video.themoviedb.helper"
-version="6.17.3.16"
+version="6.17.3.17"
 name="TMDb Helper"
 provider-name="jurialmunkey">
 <requires>
@@ -46,7 +46,18 @@ provider-name="jurialmunkey">
     <screenshot>resources/screenshot-01.jpg</screenshot>
     <screenshot>resources/screenshot-02.jpg</screenshot>
   </assets>
-  <news>version 6.17.3.16
+  <news>version 6.17.3.17
+- Build lists and item details with far fewer database reads, and fix the textless (no language) clearlogo being skipped.
+- Show focused item details before the slower artwork work, and stop artwork and ratings from holding up details or the player.
+- Give up on an unreachable server after 3 seconds instead of waiting up to 30 seconds.
+- Run at most 8 parallel lookups by default (setting "Max concurrent threads", 0 now means 8).
+- Open the info dialog faster when TMDb Helper opens the dialog directly.
+- Delay the startup library and Trakt checks by 15 seconds so the Home widgets load first, and stop the service cleanly on exit.
+- Compact the databases only when at least a fifth of the file is free space, and clean expired list cache entries in the background service.
+- Remove duplicate database indexes (the item database upgrades to version 46).
+- Do not mark a Trakt sync as done when the database write fails. Do not start Trakt scrobbling while playback is paused or Kodi exits. Show one connection error notification instead of one for each waiting request.
+
+version 6.17.3.16
 - Remove the "Select player" and "Choose default player" context menu items, and the per-item player choice they set. The default players in the add-on settings still apply.
 
 version 6.17.3.15

@@ -3,6 +3,7 @@ from jurialmunkey.ftools import cached_property
 
 
 CRONJOB_POLL_TIME = 600
+CRONJOB_STARTUP_DELAY = 15
 
 
 class CronJobMonitor(SafeThread):
@@ -104,8 +105,13 @@ class CronJobMonitor(SafeThread):
             self._do_library_update()
 
     def run(self):
+        # Let boot-time Home widgets load before the startup work competes for the CPU and database
+        if self.update_monitor.waitForAbort(CRONJOB_STARTUP_DELAY) or self.exit:
+            return
+
         self._on_startup()
 
         while not self.update_monitor.abortRequested() and not self.exit:
-            self.update_monitor.waitForAbort(self._poll_time)
+            if self.update_monitor.waitForAbort(self._poll_time) or self.exit:
+                break
             self._on_poll()

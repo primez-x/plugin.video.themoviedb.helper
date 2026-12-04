@@ -2148,8 +2148,8 @@ msgstr "缓存数据库位置"
 
 #: /resources/settings.xml
 msgctxt "#32410"
-msgid "Max concurrent threads (0 is unlimited)"
-msgstr "最大并发线程数（0不受限制）"
+msgid "Max concurrent threads (0 uses 8)"
+msgstr ""
 
 #: /resources/lib/items/basedir.py
 msgctxt "#32411"

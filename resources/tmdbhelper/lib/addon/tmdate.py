@@ -1,5 +1,6 @@
 # import _strptime  # fix for py2.7 bug with import log shouldnt be a problem in py3.6+
 import datetime
+import re
 import time
 import jurialmunkey.tmdate as jurialmunkey_tmdate
 
@@ -170,6 +171,23 @@ def get_days_to_air(datetime_object):
     return abs(days), days < 0
 
 
+ISO_FORMATS = {
+    '%Y-%m-%d': re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}\Z'),
+    '%Y-%m-%dT%H:%M:%S': re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\Z'),
+}
+
+
+def convert_iso_timestamp(time_str, time_fmt):
+    """ Fast path for the two ISO formats that strptime() parses slowly. Returns None for other input """
+    pattern = ISO_FORMATS.get(time_fmt)
+    if not pattern or not isinstance(time_str, str) or not pattern.match(time_str):
+        return
+    try:
+        return datetime.datetime.fromisoformat(time_str)
+    except ValueError:  # e.g. 2024-02-30: strptime() reports the error
+        return
+
+
 def convert_timestamp(time_str, time_fmt="%Y-%m-%dT%H:%M:%S", time_lim=19, utc_convert=False):
     from tmdbhelper.lib.addon.logger import kodi_log
     if not time_str:
@@ -179,6 +197,9 @@ def convert_timestamp(time_str, time_fmt="%Y-%m-%dT%H:%M:%S", time_lim=19, utc_c
     if utc_convert:
         utc_offset = -time.timezone // 3600
         utc_offset += 1 if time.localtime().tm_isdst > 0 else 0
+    time_obj = convert_iso_timestamp(time_str, time_fmt)
+    if time_obj:
+        return time_obj + datetime.timedelta(hours=utc_offset)
     try:
         time_obj = datetime.datetime.strptime(time_str, time_fmt)
         time_obj = time_obj + datetime.timedelta(hours=utc_offset)

@@ -41,7 +41,7 @@ class DatabaseConnection:
             yield existing_connection
             return
 
-        connection = self.cache.get_database()
+        connection = self.cache.get_database(persistent=True)
         if not connection:
             raise RuntimeError('Unable to open database connection')
 

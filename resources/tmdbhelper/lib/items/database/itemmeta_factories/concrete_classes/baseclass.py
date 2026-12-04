@@ -44,26 +44,29 @@ class BaseItem:
 
     def get_infolabels_dbclist(self, infolabels):
         for instance, ikey, dkey in self.infolabels_dbclist_routes:
+            if infolabels.get(dkey):
+                continue
             instance = self.return_basemeta_db(*instance)
             try:
                 data = [i[ikey] for i in instance.cached_data]
                 if not data:
                     continue
-                if not infolabels.get(dkey):
-                    infolabels[dkey] = data
+                infolabels[dkey] = data
             except(KeyError, TypeError, IndexError, AttributeError):
                 pass
         return infolabels
 
     def get_infolabels_dbcitem(self, infolabels):
         for instance, ikey, dkey in self.infolabels_dbcitem_routes:
+            # Skip the database read when an earlier source already set the label.
+            if infolabels.get(dkey):
+                continue
             instance = self.return_basemeta_db(*instance)
             try:
                 data = ikey(instance.cached_data[0]) if callable(ikey) else instance.cached_data[0][ikey]
                 if data is None:
                     continue
-                if not infolabels.get(dkey):
-                    infolabels[dkey] = data
+                infolabels[dkey] = data
             except(KeyError, TypeError, IndexError, AttributeError):
                 pass
         return infolabels
@@ -120,6 +123,12 @@ class BaseItem:
     def get_art_dbclist(self, art):
         for instance, dkey in self.art_dbclist_routes:
             attr, subtype = instance
+
+            # Routes are in precedence order and the first value wins.
+            # Skip the database read when every slot of this route already has a value.
+            if attr != 'art_extrafanart' and art.get(dkey) and (not subtype or art.get(f'{subtype}.{dkey}')):
+                continue
+
             instance = self.return_basemeta_db(attr, subtype)
 
             try:

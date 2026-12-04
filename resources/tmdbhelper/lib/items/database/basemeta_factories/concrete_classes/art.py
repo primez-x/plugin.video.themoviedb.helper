@@ -140,4 +140,4 @@ class ArtClearlogoEnglish(ArtClearlogo):
 
 class ArtClearlogoNull(ArtClearlogo):
     def get_cached_data(self):
-        return self.get_cached_data_by_english()
+        return self.get_cached_data_by_null()

@@ -1,9 +1,14 @@
+import threading
+import xbmcgui
 from tmdbhelper.lib.addon.plugin import get_condvisibility, get_infolabel
 from jurialmunkey.window import WindowChecker
+from jurialmunkey.parser import try_type
+from tmdbhelper.lib.monitor.common import get_home_window, reset_home_window
 
 POLL_MIN_INCREMENT = 0.2
 POLL_MID_INCREMENT = 1
 POLL_MAX_INCREMENT = 2
+POLL_CLEAR_FAST_TICKS = 5  # Poll fast for this many ticks after the windows change, then use POLL_MID_INCREMENT
 
 
 CV_DISABLED = "!Skin.HasSetting(TMDbHelper.Service)"
@@ -69,9 +74,49 @@ WINDOW_XML_FULLSCREEN = ('VideoFullScreen.xml', )
 class Poller(WindowChecker):
     _cond_on_disabled = CV_DISABLED
     _cleared_property = False
+    _poll_tick = None  # (thread id, {key: value}) of the checks made while the poller picks the next action
+    _poll_windows = None  # (base window, window) of the previous tick
+    _poll_unchanged_ticks = 0  # Number of ticks that the windows did not change
 
     def _on_idle(self, wait_time=30):
         self.update_monitor.waitForAbort(wait_time)
+
+    @property
+    def clear_increment(self):
+        """ Poll fast just after a window change so the next window gets the item details quickly, then slow down """
+        if self._poll_unchanged_ticks < POLL_CLEAR_FAST_TICKS:
+            return POLL_MIN_INCREMENT
+        return POLL_MID_INCREMENT
+
+    def tick_memo(self, key, func):
+        """ Read a Kodi value once for each poll tick. Other threads and other code paths read the value directly """
+        poll_tick = self._poll_tick
+        if not poll_tick or poll_tick[0] != threading.get_ident():
+            return func()
+        try:
+            return poll_tick[1][key]
+        except KeyError:
+            value = poll_tick[1][key] = func()
+            return value
+
+    def get_window_property(self, key, is_type=None, is_home=False, is_id=0):
+        window_id = (is_id or 10000) if is_home or is_id else self.current_window
+        return self.tick_memo(('window_property', window_id, key, is_type), lambda: self.read_window_property(window_id, key, is_type))
+
+    def read_window_property(self, window_id, key, is_type=None):
+        try:
+            window = get_home_window() if window_id == 10000 else xbmcgui.Window(window_id)
+            if not window:
+                return
+            value = window.getProperty(f'TMDbHelper.{key}')
+        except RuntimeError:
+            if window_id == 10000:
+                reset_home_window()  # Make a fresh handle on the next read
+            return
+        return try_type(value, is_type or str)
+
+    def get_tick_condvisibility(self, condition):
+        return self.tick_memo(('condvisibility', condition), lambda: get_condvisibility(condition))
 
     def _on_modal(self):
         self._on_idle(POLL_MIN_INCREMENT)
@@ -128,7 +173,7 @@ class Poller(WindowChecker):
 
     @property
     def is_on_localwidgetcontainer(self):
-        if not get_condvisibility(CV_USE_LOCAL_CONTAINER):
+        if not self.get_tick_condvisibility(CV_USE_LOCAL_CONTAINER):
             return False
         if not self.get_window_property('WidgetContainer'):
             return False
@@ -136,7 +181,7 @@ class Poller(WindowChecker):
 
     @property
     def is_on_globalwidgetcontainer(self):
-        if get_condvisibility(CV_USE_LOCAL_CONTAINER):
+        if self.get_tick_condvisibility(CV_USE_LOCAL_CONTAINER):
             return False
         if not self.get_window_property('WidgetContainer', is_home=True):
             return False
@@ -204,57 +249,79 @@ class Poller(WindowChecker):
     def is_on_infodialog(self):
         return any((get_condvisibility(f'Window.IsVisible({i})') for i in WINDOW_XML_INFODIALOG))
 
+    def _on_disabled(self):
+        self._on_clear()
+        self._on_idle(5)
+
+    def _on_screensaver(self):
+        self._on_idle(POLL_MAX_INCREMENT)
+
+    def _on_default(self):
+        self._on_idle(POLL_MIN_INCREMENT)  # self._on_clear()  Use to be clear but not sure we should
+
+    def get_poll_action(self):
+        """ Return the handler for this tick, or None to stop the service """
+        if self.get_window_property('ServiceStop', is_home=True):
+            return
+
+        # sit idle when on fullscreen video and treat like screensaver
+        if self.is_on_fullscreen:
+            return self._on_fullscreen
+
+        # Sit idle in a holding pattern if the skin doesn't need the service monitor yet
+        if self.is_on_disabled:
+            return self._on_disabled
+
+        # Sit idle in a holding pattern if screen saver is active
+        if self.is_on_screensaver:
+            return self._on_screensaver
+
+        # skip when modal or busy dialogs are opened (e.g. select / progress / busy etc.)
+        if self.is_on_modal:
+            return self._on_modal
+
+        # manage context menu separately from other modals to pass info through
+        if self.is_on_context:
+            return self._on_context
+
+        # skip when container scrolling
+        if self.is_on_scroll:
+            return self._on_scroll
+
+        # media window is opened or widgetcontainer set - start listitem monitoring!
+        if self.is_on_listitem:
+            return self._on_listitem
+
+        if self.is_on_clear:
+            return self._on_clear
+
+        # Otherwise just sit here and wait a moment
+        return self._on_default
+
+    def update_poll_windows(self):
+        poll_windows = (self.get_current_base_window(), self.get_current_window())
+        if poll_windows == self._poll_windows:
+            self._poll_unchanged_ticks += 1
+            return
+        self._poll_windows = poll_windows
+        self._poll_unchanged_ticks = 0
+
     def poller(self):
         while not self.update_monitor.abortRequested() and not self.exit:
-            self.get_current_base_window()
-            self.get_current_window()
+            self.update_poll_windows()
 
-            if self.get_window_property('ServiceStop', is_home=True):
+            # Read each Kodi value once while the checks pick the action, then read fresh values in the action
+            self._poll_tick = (threading.get_ident(), {})
+            try:
+                action = self.get_poll_action()
+            finally:
+                self._poll_tick = None
+
+            if action is None:
                 self.exit = True
                 break
 
-            # sit idle when on fullscreen video and treat like screensaver
-            if self.is_on_fullscreen:
-                self._on_fullscreen()
-                continue
-
-            # Sit idle in a holding pattern if the skin doesn't need the service monitor yet
-            if self.is_on_disabled:
-                self._on_clear()
-                self._on_idle(5)
-                continue
-
-            # Sit idle in a holding pattern if screen saver is active
-            if self.is_on_screensaver:
-                self._on_idle(POLL_MAX_INCREMENT)
-                continue
-
-            # skip when modal or busy dialogs are opened (e.g. select / progress / busy etc.)
-            if self.is_on_modal:
-                self._on_modal()
-                continue
-
-            # manage context menu separately from other modals to pass info through
-            if self.is_on_context:
-                self._on_context()
-                continue
-
-            # skip when container scrolling
-            if self.is_on_scroll:
-                self._on_scroll()
-                continue
-
-            # media window is opened or widgetcontainer set - start listitem monitoring!
-            if self.is_on_listitem:
-                self._on_listitem()
-                continue
-
-            if self.is_on_clear:
-                self._on_clear()
-                continue
-
-            # Otherwise just sit here and wait a moment
-            self._on_idle(POLL_MIN_INCREMENT)  # self._on_clear()  Use to be clear but not sure we should
+            action()
 
         # Some clean-up once service exits
         self._on_exit()

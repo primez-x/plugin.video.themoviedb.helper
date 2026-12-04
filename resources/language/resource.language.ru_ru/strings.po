@@ -1837,8 +1837,8 @@ msgstr "Расположение базы данных кэша"
 
 #: /resources/settings.xml
 msgctxt "#32410"
-msgid "Max concurrent threads (0 is unlimited)"
-msgstr "Максимальное количество одновременных потоков (0 не ограничено)"
+msgid "Max concurrent threads (0 uses 8)"
+msgstr ""
 
 #: /resources/lib/items/basedir.py
 msgctxt "#32411"

@@ -140,7 +140,13 @@ class BaseItem(ItemDetailsDatabaseAccess):
         database_obj.parent_id = self.parent_id
         database_obj.common_apis = self.common_apis
         database_obj.connection = self.connection
+        database_obj.row_memo = self.basemeta_row_memo
         return database_obj
+
+    @cached_property
+    def basemeta_row_memo(self):
+        """ Rows that the routes of this item read once and share """
+        return {}
 
     def return_basemeta_db(self, route, subtype=None):
         attr = f'basemeta_db_{route}' if not subtype else f'basemeta_db_{route}_{subtype}'

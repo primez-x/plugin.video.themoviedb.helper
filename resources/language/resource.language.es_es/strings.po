@@ -2141,8 +2141,8 @@ msgstr "Ubicación de la base de datos de caché"
 
 #: /resources/settings.xml
 msgctxt "#32410"
-msgid "Max concurrent threads (0 is unlimited)"
-msgstr "Máximo de procesos simultáneos (0 es ilimitado)"
+msgid "Max concurrent threads (0 uses 8)"
+msgstr ""
 
 #: /resources/lib/items/basedir.py
 msgctxt "#32411"

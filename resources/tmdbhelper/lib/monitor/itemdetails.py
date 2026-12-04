@@ -262,7 +262,10 @@ class MonitorItemDetails(ImageManipulations):
 
     @cached_property
     def tmdb_id(self):
+        # A stored identifier wins: the user can set a different item with Modify identifier
         identifier_details = self.parent.get_identifier_details(self.identifier_id)
+        if not identifier_details and self.uniqueid_tmdb_id:
+            return self.uniqueid_tmdb_id  # Kodi gives the TMDb ID, so nothing needs storing
         identifier_details = identifier_details or self.parent.set_identifier_details(
             self.identifier_id,
             self.get_tmdb_id(),
@@ -271,6 +274,14 @@ class MonitorItemDetails(ImageManipulations):
         if identifier_details:
             self.tmdb_type = identifier_details.tmdb_type
             return identifier_details.tmdb_id
+
+    @property
+    def uniqueid_tmdb_id(self):
+        """ The TMDb ID that get_tmdb_id() takes from the item UniqueId without a lookup """
+        if self.dbtype in self.allow_base_id:
+            return self.infolabel_uniqueid_tmdb
+        if self.dbtype in ('seasons', 'episodes'):
+            return self.infolabel_uniqueid_tvshow_tmdb
 
     def get_tmdb_id(self):
         if self.dbtype in self.allow_base_id:

@@ -70,10 +70,12 @@ class SyncLastActivities(SyncDataParentProperties):
         except AttributeError:
             data = {}
 
-        try:
-            mdblist_data = self.mdblist_api.get_response_json('sync/last_activities') or {}
-        except AttributeError:
-            mdblist_data = {}
+        mdblist_data = {}
+        if self.uses_mdblist_activities:  # Only MDbList sync sources read the MDbList activities
+            try:
+                mdblist_data = self.mdblist_api.get_response_json('sync/last_activities') or {}
+            except AttributeError:
+                mdblist_data = {}
 
         if not data and not mdblist_data:
             return
@@ -84,6 +86,10 @@ class SyncLastActivities(SyncDataParentProperties):
         self.window.get_property(LASTACTIVITIES_DATA, set_property=data_dumps(data))
 
         return data
+
+    @property
+    def uses_mdblist_activities(self):
+        return any(get_setting(setting, 'str') == 'MDbList' for setting in MDBLIST_SETTINGS)
 
     @staticmethod
     def update_data_with_mdblist_activities(data, mdblist_data):
