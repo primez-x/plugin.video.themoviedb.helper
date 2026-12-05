@@ -11,7 +11,6 @@ def null_function(*args, **kwargs):
 
 
 CONNECT_TIMEOUT = 3.05  # Seconds to open a connection. A server that does not answer in this time is down or unreachable
-READ_TIMEOUT = 10  # Seconds to wait for the response when the API sets no timeout
 
 
 class RequestAPI(jurialmunkey.reqapi.RequestAPI):
@@ -22,7 +21,6 @@ class RequestAPI(jurialmunkey.reqapi.RequestAPI):
         super().__init__(*args, **kwargs)
         notification = kwargs.get('error_notification', args[4] if len(args) > 4 else None)
         self._error_notification = True if notification is None else notification
-        self.timeout = kwargs.get('timeout', args[3] if len(args) > 3 else None) or READ_TIMEOUT
 
     @property
     def is_connection_error_active(self):
@@ -44,9 +42,16 @@ class RequestAPI(jurialmunkey.reqapi.RequestAPI):
             if postdata or method == 'post':  # If pass postdata assume we want to post
                 return self.session.post(request, data=postdata, headers=headers, timeout=timeout)
             return self.session.get(request, headers=headers, timeout=timeout)
-        except self.requests.exceptions.Timeout as errt:
-            # Check Timeout first: ConnectTimeout is also a ConnectionError, and a retry would wait the full timeout again
+        except self.requests.exceptions.ConnectTimeout as errt:
+            # The network can need a moment after a Wi-Fi reconnect, so retry once. A second timeout counts as a timeout
+            if self.is_connection_error_active:
+                return  # Another request already reported the error and started the wait time
+            if self.max_retries.allow_retry('connect', request, errt):
+                return self.get_simple_api_request(request=request, postdata=postdata, headers=headers, method=method)
+            self.max_retries.get_exceptions('connect', request, reset=True)
             self.timeout_error(errt)
+        except self.requests.exceptions.Timeout as errt:
+            self.timeout_error(errt)  # Check Timeout before ConnectionError: a read timeout is not a connection error
         except self.requests.exceptions.ConnectionError as errc:
             if self.is_connection_error_active:
                 return  # Another request already reported the error and started the wait time

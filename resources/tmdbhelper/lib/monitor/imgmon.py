@@ -261,7 +261,7 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, HomeWindowPropertySetter, Im
         self.reset_current_item()  # Reset current item so that it will retrigger lookup on return to previous window
         for k in tuple(self.properties):
             self.del_property(k)
-        self._on_idle(self.clear_increment)
+        self._on_idle_clear()
 
     def run(self):
         self.poller()

@@ -404,6 +404,46 @@ class MissingMetadataHTTPTest(unittest.TestCase):
             item.cache_refresh = mode
             self.assertFalse(item.online_data_kwgs.get('cache_refresh'))
 
+    def failing_session(self, api, *errors):
+        """ Replace the session so each call raises the next error, or returns the sentinel after the errors """
+        sentinel = object()
+        patch = mock.patch.object(api.session, 'get', side_effect=[*errors, sentinel])
+        patch.start()
+        self.addCleanup(patch.stop)
+        return sentinel
+
+    def test_connect_timeout_is_retried_once_before_it_counts_as_a_timeout(self):
+        api = self.api()
+        sentinel = self.failing_session(api, requests.exceptions.ConnectTimeout('connect'))
+        with mock.patch.object(api, 'timeout_error') as timeout_error:
+            self.assertIs(api.get_simple_api_request('http://127.0.0.1/retry-once'), sentinel)
+        self.assertEqual(api.session.get.call_count, 2)
+        timeout_error.assert_not_called()
+
+    def test_connect_timeout_after_the_retry_counts_as_one_timeout(self):
+        api = self.api()
+        self.failing_session(api, requests.exceptions.ConnectTimeout('one'), requests.exceptions.ConnectTimeout('two'))
+        with mock.patch.object(api, 'timeout_error') as timeout_error, mock.patch.object(api, 'connection_error') as connection_error:
+            self.assertIsNone(api.get_simple_api_request('http://127.0.0.1/retry-twice'))
+        self.assertEqual(api.session.get.call_count, 2)
+        self.assertEqual(timeout_error.call_count, 1)
+        connection_error.assert_not_called()
+
+    def test_read_timeout_is_not_retried(self):
+        api = self.api()
+        self.failing_session(api, requests.exceptions.ReadTimeout('read'))
+        with mock.patch.object(api, 'timeout_error') as timeout_error:
+            self.assertIsNone(api.get_simple_api_request('http://127.0.0.1/read-timeout'))
+        self.assertEqual(api.session.get.call_count, 1)
+        self.assertEqual(timeout_error.call_count, 1)
+
+    def test_default_read_timeout_keeps_slow_detail_responses(self):
+        api = self.api()
+        sentinel = self.failing_session(api)
+        self.assertIs(api.get_simple_api_request('http://127.0.0.1/slow'), sentinel)
+        request = sys.modules['tmdbhelper.lib.api.request']
+        self.assertEqual(api.session.get.call_args.kwargs['timeout'], (request.CONNECT_TIMEOUT, 15))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -88,6 +88,15 @@ class Poller(WindowChecker):
             return POLL_MIN_INCREMENT
         return POLL_MID_INCREMENT
 
+    def _on_idle_clear(self):
+        """ Back off in short waits and stop at a window change so the next window does not wait for the long idle time """
+        for _ in range(round(self.clear_increment / POLL_MIN_INCREMENT)):
+            self._on_idle(POLL_MIN_INCREMENT)
+            if self.update_monitor.abortRequested():
+                return
+            if (self.get_current_base_window(), self.get_current_window()) != self._poll_windows:
+                return
+
     def tick_memo(self, key, func):
         """ Read a Kodi value once for each poll tick. Other threads and other code paths read the value directly """
         poll_tick = self._poll_tick

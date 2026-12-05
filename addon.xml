@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <addon id="plugin.video.themoviedb.helper"
-version="6.17.3.17"
+version="6.17.3.18"
 name="TMDb Helper"
 provider-name="jurialmunkey">
 <requires>
@@ -46,7 +46,13 @@ provider-name="jurialmunkey">
     <screenshot>resources/screenshot-01.jpg</screenshot>
     <screenshot>resources/screenshot-02.jpg</screenshot>
   </assets>
-  <news>version 6.17.3.17
+  <news>version 6.17.3.18
+- Use far less memory while compacting the databases, and compact them when about a twentieth of the file is free space instead of a fifth.
+- Retry once when a server does not answer in 3 seconds, so the first requests after the network reconnects do not show a connection error. Wait up to 15 seconds again for a slow response.
+- Notice a window change within 0.2 seconds while idle, so the Home widgets respond at once.
+- The textless (no language) clearlogo step now picks logos without text, not English logos. Items that need an English logo still get it from the English clearlogo step.
+
+version 6.17.3.17
 - Build lists and item details with far fewer database reads, and fix the textless (no language) clearlogo being skipped.
 - Show focused item details before the slower artwork work, and stop artwork and ratings from holding up details or the player.
 - Give up on an unreachable server after 3 seconds instead of waiting up to 30 seconds.

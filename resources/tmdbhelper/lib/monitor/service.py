@@ -65,7 +65,7 @@ class ServiceMonitor(Poller):
         """
         self.listitem_funcs.reset_current_item()  # Reset current item so that it will retrigger lookup on return to previous window
         self.listitem_funcs.clear_properties()
-        self._on_idle(self.clear_increment)
+        self._on_idle_clear()
 
     def _on_exit(self):
         try:

@@ -10,7 +10,7 @@ import sqlite3
 
 DEFAULT_TABLE = 'simplecache'
 DATABASE_NAME = 'database_07'
-VACUUM_FREE_RATIO = 0.20  # VACUUM rewrites the whole file, so VACUUM only when this share of pages is free
+VACUUM_FREE_RATIO = 0.05  # VACUUM rewrites the whole file, so VACUUM only when this share of pages is free. Half empty pages also shrink, so a low share is enough
 
 
 def vacuum_if_fragmented(connection, name, ratio=VACUUM_FREE_RATIO):
@@ -21,6 +21,7 @@ def vacuum_if_fragmented(connection, name, ratio=VACUUM_FREE_RATIO):
         kodi_log(f'CACHE: Skip VACUUM {name}: {freelist_count} of {page_count} pages free', 1)
         return False
     kodi_log(f'CACHE: VACUUM {name}: {freelist_count} of {page_count} pages free', 1)
+    connection.execute('PRAGMA temp_store=FILE')  # VACUUM writes the compacted copy to temporary storage, and memory storage holds the whole database in RAM
     connection.execute('VACUUM')
     return True
 
@@ -86,7 +87,6 @@ class DatabaseCore:
         try:
             cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.execute("PRAGMA temp_store=MEMORY")
             if create:
                 # The database file keeps WAL mode, so only the session initialisation sets WAL mode.
                 cursor.execute("PRAGMA journal_mode=WAL")

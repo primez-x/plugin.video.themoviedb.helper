@@ -6,6 +6,7 @@ import kodistubs
 kodistubs.install()
 
 from tmdbhelper.lib.monitor.imgmon import ImagesMonitor  # noqa: E402
+from tmdbhelper.lib.monitor.poller import POLL_MID_INCREMENT, POLL_MIN_INCREMENT  # noqa: E402
 
 
 class Parent:
@@ -183,6 +184,48 @@ class FinaliserLockTest(unittest.TestCase):
         finaliser.artwork()
         self.assertEqual(held, [(True, True)])
         self.assertFalse(lock.locked())
+
+class IdleBackoffTest(unittest.TestCase):
+    """ The idle wait grows to POLL_MID_INCREMENT, but a window change must not wait for the full idle time """
+
+    def setUp(self):
+        kodistubs.reset()
+        self.waits = []
+
+    def make_idle_monitor(self, unchanged_ticks, change_window_at_wait=None):
+        waits = self.waits
+
+        class UpdateMonitor:
+            def abortRequested(self):
+                return False
+
+            def waitForAbort(self, timeout=0):
+                waits.append(timeout)
+                if len(waits) == change_window_at_wait:
+                    kodistubs.CURRENT_WINDOW[0] = 10000  # The user goes to the Home window
+                return False
+
+        monitor = make_monitor()
+        monitor.update_monitor = UpdateMonitor()
+        monitor._poll_windows = (kodistubs.CURRENT_WINDOW[0], kodistubs.CURRENT_WINDOW[0])
+        monitor._poll_unchanged_ticks = unchanged_ticks
+        return monitor
+
+    def test_idle_window_waits_the_long_idle_time_in_short_waits(self):
+        monitor = self.make_idle_monitor(unchanged_ticks=10)
+        monitor._on_clear()
+        self.assertEqual(self.waits, [POLL_MIN_INCREMENT] * 5)  # One check of the windows between the waits
+        self.assertAlmostEqual(sum(self.waits), POLL_MID_INCREMENT)
+
+    def test_window_change_ends_the_idle_wait_within_one_short_wait(self):
+        monitor = self.make_idle_monitor(unchanged_ticks=10, change_window_at_wait=1)
+        monitor._on_clear()
+        self.assertEqual(self.waits, [POLL_MIN_INCREMENT])
+
+    def test_first_ticks_after_a_window_change_wait_one_short_wait(self):
+        monitor = self.make_idle_monitor(unchanged_ticks=0)
+        monitor._on_clear()
+        self.assertEqual(self.waits, [POLL_MIN_INCREMENT])
 
 
 if __name__ == '__main__':
