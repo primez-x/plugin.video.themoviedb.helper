@@ -1,6 +1,6 @@
 from tmdbhelper.lib.files.dbdata import Database
 from tmdbhelper.lib.files.dbfunc import DatabaseAccess
-from jurialmunkey.ftools import cached_property, threaded_cached_property
+from jurialmunkey.ftools import cached_property
 from tmdbhelper.lib.addon.tmdate import set_timestamp
 from tmdbhelper.lib.addon.consts import DEFAULT_EXPIRY
 from tmdbhelper.lib.query.database.genres import FindQueriesDatabaseGenres
@@ -17,8 +17,9 @@ from tmdbhelper.lib.query.database.people import FindQueriesDatabasePeople
 from tmdbhelper.lib.query.database.movies import FindQueriesDatabaseMovies
 from tmdbhelper.lib.query.database.tvshows import FindQueriesDatabaseTvshows
 from tmdbhelper.lib.query.database.imdb_top250 import FindQueriesDatabaseIMDbTop250
+from tmdbhelper.lib.query.database.external_ids import FindQueriesDatabaseExternalIds
+from tmdbhelper.lib.query.database.episode_parent import FindQueriesDatabaseEpisodeParent
 from tmdbhelper.lib.query.database.trakt_id import FindQueriesDatabaseTraktID
-from tmdbhelper.lib.query.database.trakt_stats import FindQueriesDatabaseTraktStats
 from tmdbhelper.lib.query.database.identifier import FindQueriesDatabaseIdentifier
 from tmdbhelper.lib.query.database.user_ratings import FindQueriesDatabaseUserRatings
 
@@ -39,8 +40,9 @@ class FindQueriesDatabase(
     FindQueriesDatabaseMovies,
     FindQueriesDatabaseTvshows,
     FindQueriesDatabaseIMDbTop250,
+    FindQueriesDatabaseExternalIds,
+    FindQueriesDatabaseEpisodeParent,
     FindQueriesDatabaseTraktID,
-    FindQueriesDatabaseTraktStats,
     FindQueriesDatabaseIdentifier,
     FindQueriesDatabaseUserRatings,
 ):
@@ -56,7 +58,7 @@ class FindQueriesDatabase(
         },
     }
 
-    database_version = 4
+    database_version = 7
 
     database_changes = {
         2: (
@@ -65,7 +67,16 @@ class FindQueriesDatabase(
         3: (),
         4: (
             'DROP TABLE IF EXISTS trakt_id',
-        )
+        ),
+        5: (),
+        6: (
+            'DROP TABLE IF EXISTS trakt_stats',
+            "DELETE FROM expiry WHERE id='trakt_stats'",
+        ),
+        7: (
+            'DROP TABLE IF EXISTS identifier',
+            "DELETE FROM expiry WHERE id='identifier'",
+        ),
     }
 
     @property
@@ -87,8 +98,7 @@ class FindQueriesDatabase(
             'movies': self.movies_columns,
             'tvshows': self.tvshows_columns,
             'imdb_top250': self.imdb_top250_columns,
-            'trakt_id': self.trakt_id_columns,
-            'trakt_stats': self.trakt_stats_columns,
+            'external_ids': self.external_ids_columns,
             'identifier': self.identifier_columns,
             'user_ratings': self.user_ratings_columns,
         }
@@ -102,16 +112,11 @@ class FindQueriesDatabase(
         return TMDb()
 
     @cached_property
-    def trakt_api(self):
-        from tmdbhelper.lib.api.trakt.api import TraktAPI
-        return TraktAPI()
-
-    @cached_property
     def tmdb_user_api(self):
         from tmdbhelper.lib.api.tmdb.users import TMDbUser
         return TMDbUser()
 
-    @threaded_cached_property
+    @cached_property
     def access(self):
         access = DatabaseAccess()
         access.cache = self
@@ -133,7 +138,7 @@ class FindQueriesDatabase(
 
     def get_cached_values(self, table, keys, mapping_function=None, values=None, conditions=None):
         data = None
-        with self.access.connection.open():
+        with self.session():
             if not self.is_expired(table):
                 data = self.get_all_values(
                     table,
@@ -143,8 +148,6 @@ class FindQueriesDatabase(
         return mapping_function(data) if mapping_function else data
 
     def set_cached_values(self, table, keys, values, item_id=None, expiry=DEFAULT_EXPIRY, overwrite=True):
-        with self.access.connection.open() as connection:
-            connection.execute('BEGIN')
+        with self.transaction():
             self.set_expiry(f'{table}.{item_id}' if item_id else table, expiry=expiry) if expiry else None
             self.access.set_cached_list_values(table, keys=keys, values=values, overwrite=overwrite)
-            connection.execute('COMMIT')

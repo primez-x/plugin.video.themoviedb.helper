@@ -1,35 +1,82 @@
+from threading import Lock
 from jurialmunkey.ftools import cached_property
+from tmdbhelper.lib.addon.consts import DAY_IN_SECONDS
+from tmdbhelper.lib.files.dbdata import DatabaseStatements
 from tmdbhelper.lib.items.database.baseview_factories.concrete_classes.baseclass import BaseList
-from tmdbhelper.lib.addon.thread import ParallelThread
-from tmdbhelper.lib.addon.plugin import get_setting
-from jurialmunkey.parser import try_int
+from tmdbhelper.lib.items.database.baseview_factories.concrete_classes.ratings_entries import (
+    RatingsProviderEntry,
+    RatingsStoredData,
+    RatingsTop250Rank,
+)
+from tmdbhelper.lib.query.database.database import FindQueriesDatabase
+from tmdbhelper.lib.sync.providers.ratings_settings import RatingsProviderSettings
+
+
+class RatingsItemIds:
+    """ Identifiers that ratings suppliers look items up by. The IMDb ID is looked up once,
+    on first use, so that suppliers which only need the TMDb ID never wait for it """
+
+    def __init__(self, tmdb_type, tmdb_id, tmdb_api):
+        self.tmdb_type = tmdb_type
+        self.tmdb_id = tmdb_id
+        self.tmdb_api = tmdb_api
+        self.lock = Lock()  # Per item, so that lookups for other items do not wait
+
+    @property
+    def imdb_id(self):
+        with self.lock:
+            return self.cached_imdb_id
+
+    @cached_property
+    def cached_imdb_id(self):
+        return self.get_imdb_id()
+
+    def get_imdb_id(self):
+        database = FindQueriesDatabase()
+        database.tmdb_api = self.tmdb_api
+        return database.get_external_ids(self.tmdb_type, self.tmdb_id).get('imdb')
 
 
 class RatingsDict(BaseList):
+    """ An item's ratings at one level (show, season or episode), merged from its providers.
+
+    Each provider's values are saved as one row per key, with the provider's expiry saved
+    separately. Only providers that are missing or expired are asked online. For each key,
+    current values beat expired ones, and within each the preferred provider's value wins.
+    """
+
     expiry_time = 7 * 86400
-    cached_data_table = table = 'ratings'
-    cached_data_conditions = 'id=? AND expiry>=?'
+    stale_grace = 30 * DAY_IN_SECONDS  # Expired ratings are shown while they refresh until this passes
+    table = 'ratings'
+    provider_table = 'ratings_provider'
+    placeholder_keys = ('id', 'mediatype', 'expiry', 'language')
+    allow_stale = False  # Return expired ratings for the caller to refresh separately
+
+    ratings_style = {
+        'tmdb_rating': lambda v: f'{(v / 10):.1f}',
+        'trakt_rating': lambda v: f'{(v / 10):.1f}',
+        'imdb_rating': lambda v: f'{(v / 10):.1f}',
+        'metacriticuser_rating': lambda v: f'{(v / 10):.1f}',
+        'letterboxd_rating': lambda v: f'{(v / 20):.1f}',  # 5 Star rating
+        'rogerebert_rating': lambda v: f'{(v / 25):.1f}',  # 4 Star rating
+        'myanimelist_rating': lambda v: f'{(v / 10):.1f}',
+    }
 
     @property
-    def cached_data_values(self):
-        """ WHERE condition ? ? ? ? = value, value, value, value """
-        return (self.item_id, self.current_time, )
+    def deletion(self):
+        """ Lease that keeps the item until its expired ratings can no longer be shown """
+        return self.expiry + self.stale_grace
+
+    @cached_property
+    def ratings_settings(self):
+        return self.get_ratings_settings()
+
+    def get_ratings_settings(self):
+        return RatingsProviderSettings()
 
     @cached_property
     def mediatype(self):
         return self.get_mediatype()
-
-    @cached_property
-    def trakt_type(self):
-        return self.get_trakt_type()
-
-    @cached_property
-    def imdb_id(self):
-        return self.get_imdb_id()
-
-    @cached_property
-    def imdb_top250_list(self):
-        return self.get_imdb_top250_list()
 
     def get_mediatype(self):
         if self.tmdb_type == 'movie':
@@ -37,135 +84,131 @@ class RatingsDict(BaseList):
         if self.tmdb_type == 'tv':
             return 'tvshow'
 
-    def get_trakt_type(self):
-        if self.tmdb_type == 'movie':
-            return 'movie'
-        if self.tmdb_type == 'tv':
-            return 'show'
+    @cached_property
+    def item_ids(self):
+        return self.get_item_ids()
 
-    def get_imdb_id(self):
-        return self.common_apis.query_database.get_trakt_id(self.tmdb_id, 'tmdb', self.trakt_type, 'imdb')
-
-    def get_imdb_top250_list(self):
-        return self.common_apis.query_database.get_imdb_top250_list_cached(self.tmdb_type)
+    def get_item_ids(self):
+        return RatingsItemIds(self.tmdb_type, self.tmdb_id, self.common_apis.tmdb_api)
 
     @cached_property
-    def mdblist_ratings(self):
-        if not self.common_apis.mdblist_api:
-            return {}
-        return self.common_apis.mdblist_api.get_ratings(self.trakt_type, self.tmdb_id) or {}
+    def stored_data(self):
+        return self.get_stored_data()
+
+    def get_stored_data(self):
+        return RatingsStoredData((self.item_id, ), common_apis=self.common_apis)
 
     @cached_property
-    def imdb_top250(self):
-        try:
-            return {'top250': self.imdb_top250_list.index(try_int(self.tmdb_id)) + 1}  # Must be an int to match
-        except (KeyError, TypeError, IndexError, ValueError):
-            return {}
+    def provider_keys(self):
+        return tuple(self.cache.ratings_provider_columns.keys())
 
     @cached_property
-    def omdb_ratings(self):
-        if not self.common_apis.omdb_api or not self.imdb_id:
-            return {}
-        try:
-            return self.common_apis.omdb_api.get_ratings_awards(imdb_id=self.imdb_id) or {}
-        except (KeyError, TypeError, IndexError, ValueError):
-            return {}
+    def suppliers(self):
+        return self.get_suppliers()
 
-    @cached_property
-    def trakt_ratings(self):
-        if not self.common_apis.trakt_api or not self.common_apis.trakt_api.authenticator.is_authorized or not self.imdb_id:
-            return {}
-        data = self.common_apis.trakt_api.get_response_json(f'{self.trakt_type}s/{self.imdb_id}/ratings')
-        if not data:
-            return {}
-        try:
-            return {
-                'trakt_rating': int(float(data['rating']) * 10),  # Convert /10 float to /100 int
-                'trakt_votes': int(data['votes']),
-            }
-        except (KeyError, TypeError, IndexError, ValueError):
-            return {}
-
-    @cached_property
-    def tmdb_ratings(self):
-        data = (self.parent_item_data or {}).get('infolabels')
-        if not data:
-            return {}
-        try:
-            return {
-                'tmdb_rating': int(data['rating'] * 10),
-                'tmdb_votes': data['votes']
-            }
-        except (KeyError, TypeError, IndexError, ValueError):
-            return {}
-
-    @cached_property
-    def online_data_mapped(self):
-        """ function called when local cache does not have any data """
-        data = {}
-
-        providers = {
-            'omdb_ratings': 'ratings_omdb',
-            'mdblist_ratings': 'ratings_mdblist',
-            'trakt_ratings': 'ratings_trakt',
-            'tmdb_ratings': 'ratings_tmdb',
-            'imdb_top250': 'ratings_top250',
-        }
-        attribs = [attr for attr, setting in providers.items() if get_setting(setting)]
-
-        self.mediatype = self.get_mediatype()
-        self.trakt_type = self.get_trakt_type()
-        needs_imdb = (
-            ('omdb_ratings' in attribs and self.common_apis.omdb_api)
-            or ('trakt_ratings' in attribs and self.common_apis.trakt_api
-                and self.common_apis.trakt_api.authenticator.is_authorized)
+    def get_suppliers(self):
+        """ (provider ID, supplier) for each enabled provider, in the preferred order """
+        providers = self.ratings_settings.get_enabled_providers(self.mediatype)
+        return tuple(
+            (provider.provider_id, self.get_provider_supplier(provider))
+            for provider in providers
         )
-        if needs_imdb:
-            self.imdb_id = self.get_imdb_id()
-        if 'imdb_top250' in attribs:
-            self.imdb_top250_list  # Resolve shared query data before the provider threads start.
 
-        with ParallelThread(attribs, lambda attr: getattr(self, attr)) as thread:
-            results = thread.queue
-        for result in results:
-            data.update(result or {})
+    def get_provider_supplier(self, provider):
+        return provider.ratings_classes[self.mediatype](
+            provider=provider, tmdb_type=self.tmdb_type, tmdb_id=self.tmdb_id,
+            item_ids=self.item_ids, season=self.season, episode=self.episode)
 
-        return data
+    @cached_property
+    def entries(self):
+        return self.get_entries()
 
-    def configure_mapped_data(self, data):
-        def get_value(k):
-            if k == 'id':
-                return self.item_id
-            if k == 'expiry':
-                return self.expiry
-            try:
-                return data[k]
-            except (TypeError, KeyError, IndexError, ValueError):
-                return
-        return [get_value(k) for k in self.keys]
+    def get_entries(self):
+        return tuple(
+            RatingsProviderEntry(self, provider_id, supplier)
+            for provider_id, supplier in self.suppliers
+        )
 
-    def get_cached_data(self):
-        data = self.get_unmapped_data()
-        if not data:
-            return
+    @property
+    def resolved_entries(self):
+        return tuple(entry for entry in self.entries if entry.is_resolved)
 
-        ratings_style = {
-            'tmdb_rating': lambda v: f'{(v / 10):.1f}',
-            'trakt_rating': lambda v: f'{(v / 10):.1f}',
-            'imdb_rating': lambda v: f'{(v / 10):.1f}',
-            'letterboxd_rating': lambda v: f'{(v / 20):.1f}',  # 5 Star rating
-            'rogerebert_rating': lambda v: f'{(v / 25):.1f}',  # 4 Star rating
+    @cached_property
+    def merged_values(self):
+        return self.get_merged_values(self.entries)
+
+    @staticmethod
+    def get_merged_values(entries):
+        """ Expired values first and current values last, each from the least preferred
+        provider to the most preferred, so that later values replace earlier ones """
+        stale_entries = tuple(entry for entry in entries if entry.is_stale)
+        current_entries = tuple(entry for entry in entries if entry.is_current)
+        return {
+            key: value
+            for entries in (stale_entries, current_entries)
+            for entry in reversed(entries)
+            for key, value in entry.values.items()
         }
 
+    @cached_property
+    def ratings(self):
+        return self.get_ratings()
+
+    def get_ratings(self):
+        """ Providers that need it are asked online one at a time, unless fetched beforehand """
+        if not self.data_cond:
+            return {}
+        return self.map_values({**self.merged_values, **self.top250})
+
+    @property
+    def partial_ratings(self):
+        return self.get_partial_ratings()
+
+    def get_partial_ratings(self):
+        """ The ratings of the providers that have finished, while others are still asked online """
+        if not self.data_cond:
+            return {}
+        return self.map_values({**self.get_merged_values(self.resolved_entries), **self.top250})
+
+    @cached_property
+    def top250(self):
+        return self.get_top250()
+
+    def get_top250(self):
+        return RatingsTop250Rank(self.tmdb_type, self.tmdb_id).values
+
+    def get_data(self):
+        """ The ratings; any retrieved online are saved by save_online_ratings() """
+        return self.ratings
+
+    @property
+    def is_stale(self):
+        return any(entry.is_stale for entry in self.entries)
+
+    @property
+    def unsaved_entries(self):
+        return tuple(entry for entry in self.entries if entry.is_unsaved)
+
+    @property
+    def is_unsaved(self):
+        return bool(self.unsaved_entries)
+
+    @property
+    def ratings_expiry(self):
+        return min(
+            (entry.expiry for entry in self.entries if entry.expiry is not None),
+            default=self.expiry,
+        )
+
+    def map_values(self, values):
         mapped_data = {}
 
-        for k in data[0].keys():
-            if k in ('id', 'expiry'):
+        for k, v in values.items():
+
+            if v in (None, ''):
                 continue
 
-            v = data[0][k]
-
-            if not v:
+            if v == 0 and k.endswith(('_wins', '_nominations')):
                 continue
 
             mapped_data[k] = v
@@ -182,27 +225,77 @@ class RatingsDict(BaseList):
             mapped_data[f'starred_{k}'] = f'{(v / 20):.1f}'
 
             try:
-                mapped_data[k] = ratings_style[k](v)
+                mapped_data[k] = self.ratings_style[k](v)
             except KeyError:
                 mapped_data[k] = v
 
         return mapped_data
 
-    def try_cached_data(self, return_data=False):
-        if not self.parent_item_data:
-            return
-        if not self.online_data_mapped:
-            return
+    @property
+    def placeholder_values(self):
+        """ A placeholder item row for the ratings to link to, as cast members have """
+        return (self.item_id, self.mediatype, 0, self.common_apis.tmdb_api.language)
 
-        func = self.set_cached_values
-        args = (self.table, self.item_id, self.keys)
-        kwgs = {'values': self.configure_mapped_data(self.online_data_mapped)}
+    def save_online_ratings(self):
+        """ Replace the saved values of each provider retrieved online, in one transaction.
+        The placeholder preserves any existing item details. Use the transaction connection
+        so that a failed statement triggers rollback.
+        """
+        with self.cache.transaction() as connection:
+            connection.execute(
+                DatabaseStatements.insert_or_update_if_null('baseitem', self.placeholder_keys),
+                self.placeholder_values,
+            )
+            for entry in self.unsaved_entries:
+                self.save_entry(connection, entry)
+            connection.execute(
+                'UPDATE baseitem SET deletion=MAX(deletion, ?) WHERE id=?',
+                (self.deletion, self.item_id),
+            )
 
-        with self.connection.open():
-            self.connection.open_connection.execute('BEGIN')
-            func(*args, **kwgs)
-            self.connection.open_connection.execute('COMMIT')
+    def save_entry(self, connection, entry):
+        """ Keys that the provider no longer returns are removed with its previous values """
+        connection.execute(DatabaseStatements.delete_item(self.table, 'id=? AND provider=?'), entry.key)
+        connection.executemany(DatabaseStatements.insert_or_replace(self.table, self.keys), entry.saved_rows)
+        connection.execute(
+            DatabaseStatements.insert_or_replace(self.provider_table, self.provider_keys),
+            entry.saved_expiry_row,
+        )
 
-        if not return_data:
-            return
-        return self.get_cached_data()
+
+class RatingsSeasonsDict(RatingsDict):
+    def get_top250(self):
+        """ Only movies and shows have a Top 250 rank """
+        return {}
+
+    def get_mediatype(self):
+        return 'season'
+
+    @property
+    def data_cond(self):
+        """ Season ratings only apply to a TV item with a season """
+        if self.tmdb_type != 'tv':
+            return False
+        if self.season is None:
+            return False
+        return super().data_cond
+
+    @property
+    def item_id(self):
+        return self.get_season_id(self.tmdb_type, self.tmdb_id, self.season)
+
+
+class RatingsEpisodesDict(RatingsSeasonsDict):
+    def get_mediatype(self):
+        return 'episode'
+
+    @property
+    def data_cond(self):
+        """ Episode ratings only apply to a TV item with a season and an episode """
+        if self.episode is None:
+            return False
+        return super().data_cond
+
+    @property
+    def item_id(self):
+        return self.get_episode_id(self.tmdb_type, self.tmdb_id, self.season, self.episode)

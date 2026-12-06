@@ -1,11 +1,10 @@
-from threading import RLock
 from xbmc import Player, Monitor
 from jurialmunkey.ftools import cached_property
-from tmdbhelper.lib.addon.thread import SafeThread
 from tmdbhelper.lib.monitor.images import ImageFunctions
 from tmdbhelper.lib.monitor.common import CommonMonitorFunctions
 from tmdbhelper.lib.addon.plugin import get_condvisibility, get_infolabel, get_setting
-from tmdbhelper.lib.monitor.scrobbler import PlayerScrobbler
+from tmdbhelper.lib.addon.thread import SafeThread
+from tmdbhelper.lib.monitor.scrobbler import PlayerScrobblerFactory
 
 
 class PlayerItem():
@@ -16,11 +15,12 @@ class PlayerItem():
     def baseitem(self):
         if not self._parent.isPlayingVideo():
             return
+        self._parent.lidc.ratings = self._parent.ratings_mode
         item_data = self._parent.lidc.get_item(
-            self.tmdb_type,
-            self.tmdb_id,
-            self.season,
-            self.episode)
+            self._parent.tmdb_type,
+            self._parent.tmdb_id,
+            self._parent.season,
+            self._parent.episode)
 
         try:
             return {
@@ -123,11 +123,18 @@ class PlayerItem():
 
     @property
     def infolabel_uniqueid_tmdb(self):
-        return self.meta.get('UniqueID.tmdb')
+        return self.get_meta_tmdb_id('UniqueID.tmdb')
 
     @property
     def infolabel_uniqueid_tvshow_tmdb(self):
-        return self.meta.get('UniqueID.tvshow.tmdb')
+        return self.get_meta_tmdb_id('UniqueID.tvshow.tmdb')
+
+    def get_meta_tmdb_id(self, key):
+        """TMDb IDs are integers; other add-ons may set values such as whitespace that are missing IDs."""
+        try:
+            return int(self.meta[key])
+        except (KeyError, ValueError, TypeError):
+            return
 
     @cached_property
     def identifier_id(self):
@@ -163,6 +170,7 @@ class PlayerItem():
                 item_type='episode',
                 season=self.season,
                 episode=self.episode,
+                imdb_id=self.imdb_id,
             )
         return self.infolabel_uniqueid_tmdb
 
@@ -176,14 +184,13 @@ class PlayerItem():
                 episode_year=self.episode_year,
             )
 
-    def get_ratings(self):
+    def get_partial_ratings(self, is_current):
+        """Each set of the item's ratings as its providers finish, until is_current() is False."""
         if not self.details:
-            return {}
-        if not get_setting('use_online_ratings'):
-            return {}
-        if get_condvisibility("Skin.HasSetting(TMDbHelper.DisableRatings)"):
-            return {}
-        return self._parent.get_all_ratings(self.tmdb_type, self.tmdb_id, self.season, self.episode) or {}
+            return ({}, )
+        if not self._parent.is_ratings_enabled:
+            return ({}, )
+        return self._parent.get_partial_ratings(self.tmdb_type, self.tmdb_id, self.season, self.episode, is_current)
 
     def get_artwork(self):
         if not self.details:
@@ -196,12 +203,6 @@ class PlayerItem():
 
 
 class PlayerMonitor(Player, CommonMonitorFunctions):
-    _player_lock = RLock()  # Orders property changes between the Kodi callbacks and the player work thread
-    _scrobble_lock = RLock()  # Orders the scrobbler calls. Take before _player_lock, never inside _player_lock
-    _playing_generation = 0  # Changes for each new item and each reset, so a late player work thread does not write
-    _is_paused = False  # Class default: the tests make monitors that do not run __init__
-    scrobbler = None
-
     def __init__(self):
         Player.__init__(self)
         CommonMonitorFunctions.__init__(self)
@@ -209,45 +210,32 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
         self.reset_properties()
 
     def onAVStarted(self):
-        with self._player_lock:
-            self._is_paused = False
         self.get_playingitem()
 
     def onAVChange(self):
         self.get_playingitem()
 
     def onPlayBackEnded(self):
-        self.stop_playback()
+        self.scrobbler_stop()
+        self.reset_properties()
 
     def onPlayBackStopped(self):
-        self.stop_playback()
+        self.scrobbler_stop()
+        self.reset_properties()
 
     def onPlayBackPaused(self):
-        with self._player_lock:
-            self._is_paused = True
-            scrobbler, player_item = self.scrobbler, self.player_item
-        self.scrobble('pause', scrobbler, player_item)
+        self.scrobbler_pause()
 
     def onPlayBackResumed(self):
-        with self._player_lock:
-            self._is_paused = False
-        self.scrobble_start(self._playing_generation)
+        self.scrobbler_start()
 
     def onPlayBackSeek(self, *args, **kwargs):
-        generation = self._playing_generation
         self.wait_for_seek()
-        self.scrobble_start(generation)
+        self.scrobbler_start()
 
     def onPlayBackSeekChapter(self, *args, **kwargs):
-        generation = self._playing_generation
         self.wait_for_seek()
-        self.scrobble_start(generation)
-
-    def stop_playback(self):
-        with self._player_lock:
-            scrobbler, player_item = self.scrobbler, self.player_item
-            self.reset_properties()
-        self.scrobble('stop', scrobbler, player_item)
+        self.scrobbler_start()
 
     def wait_for_seek(self, offset=1):
         monitor = Monitor()
@@ -259,53 +247,116 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
             monitor.waitForAbort(1)
         del monitor
 
+    def reset_player_item(self):
+        self.player_item = PlayerItem(self)
+
+    def start_ratings(self):
+        """The item's ratings are read here, as the thread may outlast this player item."""
+        current_item = self.current_item
+        partial_ratings = self.player_item.get_partial_ratings(lambda: self.current_item == current_item)
+        SafeThread(target=self.set_partial_ratings, args=(partial_ratings, current_item)).start()
+
+    def set_partial_ratings(self, partial_ratings, current_item):
+        """Stops when another item plays or playback stops, so that their ratings are not replaced."""
+        for ratings in partial_ratings:
+            if self.current_item != current_item:
+                return
+            self.set_ratings_properties({'ratings': ratings})
+
     def reset_properties(self):
-        self._playing_generation += 1
         self.clear_properties()
         self.clear_artwork()
         self.previous_item = None
         self.current_item = None
         self.playerstring = None
         self.scrobbler = None
-        self._is_paused = False
 
-    def scrobble(self, method, scrobbler, player_item, update=True):
-        """ Call method of scrobbler with the ids of player_item. The caller reads both together under _player_lock """
-        if not scrobbler:
+    def scrobbler_start(self):
+        if not self.scrobbler:
             return
-        with self._scrobble_lock:
-            if update:
-                self.scrobbler_update(scrobbler, player_item)
-            getattr(scrobbler, method)(player_item.tmdb_type, player_item.tmdb_id)
+        self.scrobbler_update()
+        self.scrobbler.start(
+            self.tmdb_type, self.tmdb_id,
+            paused=get_condvisibility("Player.Paused"))
 
-    def scrobble_start(self, generation):
-        """
-        Start the scrobbler only while generation is the playing item, playback is not paused and Kodi does not exit.
-        The check and the start are in _scrobble_lock, so a pause callback cannot come between the two.
-        """
-        with self._scrobble_lock:
-            aborted = Monitor().abortRequested()
-            with self._player_lock:
-                if aborted or self._is_paused or generation != self._playing_generation:
-                    return
-                scrobbler, player_item = self.scrobbler, self.player_item
-            self.scrobble('start', scrobbler, player_item)
+    def scrobbler_pause(self):
+        if not self.scrobbler:
+            return
+        self.scrobbler_update()
+        self.scrobbler.pause(self.tmdb_type, self.tmdb_id)
 
-    def scrobbler_update(self, scrobbler, player_item):
+    def scrobbler_stop(self):
+        if not self.scrobbler:
+            return
+        self.scrobbler_update()
+        self.scrobbler.stop(self.tmdb_type, self.tmdb_id)
+
+    def scrobbler_sync(self):
+        if not self.scrobbler or not self.isPlayingVideo():
+            return
         try:
-            if not self.isPlayingVideo():
+            if (self.getTime() / self.getTotalTime()) < 0.8:
                 return
-            current_time = self.getTime()
-        except RuntimeError:  # Playback ended
+        except ZeroDivisionError:
             return
-        scrobbler.update_time(player_item.tmdb_type, player_item.tmdb_id, current_time)
+        self.scrobbler_update()
+        self.scrobbler.sync(self.tmdb_type, self.tmdb_id)
+
+    def scrobbler_update(self):
+        if not self.scrobbler or not self.isPlayingVideo():
+            return
+        self.scrobbler.update_time(self.tmdb_type, self.tmdb_id, self.getTime())
 
     @cached_property
     def player_item(self):
         return PlayerItem(self)
 
-    def get_clearlogo(self, player_item):
-        art = player_item.get_artwork()
+    @property
+    def details(self):
+        return self.player_item.details
+
+    @property
+    def artwork(self):
+        return self.player_item.artwork
+
+    @property
+    def dbtype(self):
+        return self.player_item.dbtype
+
+    @property
+    def dbid(self):
+        return self.player_item.dbid
+
+    @property
+    def imdb_id(self):
+        return self.player_item.imdb_id
+
+    @property
+    def query(self):
+        return self.player_item.query
+
+    @property
+    def year(self):
+        return self.player_item.year
+
+    @property
+    def season(self):
+        return self.player_item.season
+
+    @property
+    def episode(self):
+        return self.player_item.episode
+
+    @property
+    def tmdb_type(self):
+        return self.player_item.tmdb_type
+
+    @property
+    def tmdb_id(self):
+        return self.player_item.tmdb_id
+
+    def get_clearlogo(self):
+        art = self.player_item.get_artwork()
         return (
             (
                 art.get('clearlogo')
@@ -325,17 +376,21 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
 
         )
 
-    def get_artwork_jobs(self, player_item):
-        """ Return (attribute, method, prefix, artwork) for each image manipulation that the skin enables """
-        jobs = []
+    def update_crop(self):
+        if get_condvisibility("!Skin.HasSetting(TMDbHelper.EnableCrop)"):
+            return
 
-        if not get_condvisibility("!Skin.HasSetting(TMDbHelper.EnableCrop)"):
-            jobs.append(('previous_clearlogo', 'crop', 'Player', self.get_clearlogo(player_item)))
+        clearlogo = self.get_clearlogo()
 
+        if clearlogo != self.previous_clearlogo:
+            ImageFunctions(method='crop', is_thread=False, prefix='Player', artwork=clearlogo).run()
+            self.previous_clearlogo = clearlogo
+
+    def update_blur(self):
         if get_condvisibility("!Skin.HasSetting(TMDbHelper.EnableBlur)"):
-            return jobs
+            return
 
-        art = player_item.get_artwork()
+        art = self.player_item.get_artwork()
 
         fanart = (
             get_infolabel('Player.Art(fanart)')
@@ -352,29 +407,17 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
             or art.get('poster')
             or art.get('tvshow.poster'))
 
-        jobs.append(('previous_poster', 'blur', 'Player.Poster', poster))
-        jobs.append(('previous_fanart', 'blur', 'Player.Fanart', fanart))
-        return jobs
+        if poster != self.previous_poster:
+            ImageFunctions(method='blur', is_thread=False, prefix='Player.Poster', artwork=poster).run()
+            self.previous_poster = poster
 
-    def update_artwork(self, generation, player_item):
-        """
-        Make each image outside _player_lock, so the Kodi callbacks do not wait for the image work.
-        Set the image properties only while generation is still the playing item. Returns False when the item changed.
-        """
-        for attribute, method, prefix, artwork in self.get_artwork_jobs(player_item):
-            with self._player_lock:
-                if generation != self._playing_generation:
-                    return False
-                if artwork == getattr(self, attribute):
-                    continue
-            image = ImageFunctions(method=method, is_thread=False, prefix=prefix, artwork=artwork)
-            output = image.get_output()
-            with self._player_lock:
-                if generation != self._playing_generation:
-                    return False
-                image.set_properties(output)
-                setattr(self, attribute, artwork)
-        return True
+        if fanart != self.previous_fanart:
+            ImageFunctions(method='blur', is_thread=False, prefix='Player.Fanart', artwork=fanart).run()
+            self.previous_fanart = fanart
+
+    def update_artwork(self):
+        self.update_crop()
+        self.update_blur()
 
     def clear_artwork(self):
         self.clear_property('CropImage')
@@ -388,110 +431,59 @@ class PlayerMonitor(Player, CommonMonitorFunctions):
         self.previous_fanart = None
 
     def on_fullscreen(self):
-        with self._player_lock:
-            scrobbler, player_item = self.scrobbler, self.player_item
-        if not scrobbler:
-            return
-        try:
-            if not self.isPlayingVideo():
-                return
-            if (self.getTime() / self.getTotalTime()) < 0.8:
-                return
-        except (ZeroDivisionError, RuntimeError):
-            return
-        self.scrobble('sync', scrobbler, player_item)
+        self.scrobbler_sync()
 
     def get_playingitem(self):
-        with self._player_lock:
-            try:
-                previous = self._get_playingitem()
-            except RuntimeError:  # Playback ended before the callback finished
-                self.reset_properties()
-                return
-        if previous:  # Stop the scrobbler of the previous item outside _player_lock
-            self.scrobble('stop', *previous, update=False)
-
-    def start_player_work(self, ratings=False):
-        """
-        Kodi runs player callbacks in the service thread, so slow work there also stops the service monitor.
-        Run image work, online ratings and the scrobbler start in a separate thread.
-        """
-        self._playing_generation += 1
-        thread = SafeThread(target=self.player_work, args=[self._playing_generation, self.player_item, ratings])
-        thread.start()
-
-    def set_player_properties(self, generation, func, *args):
-        """ Run func under _player_lock only while generation is still the playing item """
-        with self._player_lock:
-            if generation != self._playing_generation:
-                return False
-            func(*args)
-            return True
-
-    def player_work(self, generation, player_item, ratings=False):
-        """ Work on player_item, the item of generation, so the slow work does not need _player_lock """
         try:
-            if not self.update_artwork(generation, player_item):
-                return
-        except RuntimeError:  # Playback ended before the work finished
-            with self._player_lock:
-                if generation == self._playing_generation:
-                    self.reset_properties()
-            return
-        if not ratings:
-            return
-        try:
-            item_ratings = player_item.get_ratings()  # Online lookups wait outside the lock
-        except RuntimeError:
-            item_ratings = {}
-        if not self.set_player_properties(generation, self.set_ratings_properties, {'ratings': item_ratings}):
-            return
-        # Start Trakt trakt_scrobbling. Wait for seek in case of resuming.
-        self.wait_for_seek(10)
-        self.scrobble_start(generation)
+            self._get_playingitem()
+        except RuntimeError:  # Primez: Playback ended before the callback finished
+            self.reset_properties()
 
     def _get_playingitem(self):
-        """ Returns (scrobbler, player_item) of the previous item when the playing item changed """
         # Check that video other than dummy splash video is playing
         playing_file = self.getPlayingFile()
         if playing_file and playing_file.endswith('dummy.mp4'):
             self.reset_properties()
             return
 
-        # Get fresh info tags etc. Keep the current player_item until the item changes
-        player_item = PlayerItem(self)
-        current_item = (
-            player_item.dbtype,
-            player_item.dbid,
-            player_item.imdb_id,
-            player_item.query,
-            player_item.year,
-            player_item.season,
-            player_item.episode,
+        # Get fresh info tags etc.
+        self.reset_player_item()
+        self.current_item = (
+            self.dbtype,
+            self.dbid,
+            self.imdb_id,
+            self.query,
+            self.year,
+            self.season,
+            self.episode,
         )
 
         # Avoid resetting the same item
-        if self.previous_item and current_item == self.previous_item:
+        if self.previous_item and self.current_item == self.previous_item:
             return
 
         # Update scrobbler
-        previous = (self.scrobbler, self.player_item) if self.scrobbler else None
-        self.player_item = player_item
-        self.current_item = current_item
-        self.scrobbler = PlayerScrobbler(total_time=self.getTotalTime(), trakt_api=self.trakt_api, mdblist_api=self.mdblist_api)
+        self.scrobbler_stop()
+        self.scrobbler = PlayerScrobblerFactory(total_time=self.getTotalTime())
 
         # Clear properties and store the last cleared item
         self.previous_item = self.current_item
         self.clear_properties()
 
         # Extra info only for Movies and Episodes. Exit early and only update monitor art for other types. TODO: Maybe get extra PVR info?
-        if player_item.dbtype not in ('movie', 'episode', ):
-            self.start_player_work()
-            return previous
+        if self.dbtype not in ('movie', 'episode', ):
+            self.update_artwork()
+            return
 
-        # Update our properties first: the details need no image work or online ratings
-        self.set_properties(player_item.details)
+        # Update our artwork manipulation cropped logo
+        self.update_artwork()
 
-        # Update artwork manipulations, ratings and the scrobbler in the player work thread
-        self.start_player_work(ratings=True)
-        return previous
+        # Update our properties
+        self.set_properties(self.details)
+
+        # Update ratings as their providers finish, without holding up the scrobbler
+        self.start_ratings()
+
+        # Start the selected scrobblers after any resume seek.
+        self.wait_for_seek(10)
+        self.scrobbler_start()

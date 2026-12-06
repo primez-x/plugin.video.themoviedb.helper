@@ -1,6 +1,46 @@
 from tmdbhelper.lib.items.directories.lists_default import UncachedItemsPage, ListDefault, ListProperties
 from tmdbhelper.lib.addon.plugin import get_setting
+from tmdbhelper.lib.addon.thread import ParallelThread
 from jurialmunkey.ftools import cached_property
+
+
+class UniqueItems:
+    """Keep the first copy of items repeated across separately fetched pages."""
+
+    def __init__(self, items):
+        self.source_items = items
+
+    @staticmethod
+    def get_item_key(item):
+        return (item['params']['tmdb_type'], item['params']['tmdb_id'])
+
+    @cached_property
+    def item_keys(self):
+        return self.get_item_keys()
+
+    def get_item_keys(self):
+        return [self.get_item_key(i) for i in self.source_items]
+
+    @cached_property
+    def first_positions(self):
+        return self.get_first_positions()
+
+    def get_first_positions(self):
+        return {
+            key: x
+            for x, key in reversed(list(enumerate(self.item_keys)))
+        }
+
+    @cached_property
+    def items(self):
+        return self.get_items()
+
+    def get_items(self):
+        return [
+            i
+            for x, (key, i) in enumerate(zip(self.item_keys, self.source_items))
+            if self.first_positions[key] == x
+        ]
 
 
 class ListStandardProperties(ListProperties):
@@ -8,6 +48,11 @@ class ListStandardProperties(ListProperties):
     total_pages = 0
     total_items = 0
     class_pages = UncachedItemsPage
+    unique_items_class = UniqueItems
+
+    @cached_property
+    def stale_hours(self):
+        return get_setting('widgets_stale_hours', 'int')
 
     @property
     def next_page(self):
@@ -18,9 +63,29 @@ class ListStandardProperties(ListProperties):
 
     @cached_property
     def final_items(self):
+        return self.get_final_items()
+
+    def get_page_items(self, page, response):
+        items_page = self.class_pages(self, page)
+        items_page.response = response
+        return items_page.items
+
+    def get_final_items(self):
+        return self.unique_items_class(self.paged_items).items
+
+    @cached_property
+    def paged_items(self):
+        return self.get_paged_items()
+
+    def get_paged_items(self):
+        # Resolve URL configuration and any authorisation before starting workers.
+        _ = self.url
+        pages = range(self.page, self.next_page)
+        with ParallelThread(pages, self.get_api_response) as pt:
+            responses = pt.queue
         return [
-            i for xpage in range(self.page, self.next_page)
-            for i in self.class_pages(self, xpage).items
+            i for page, response in zip(pages, responses)
+            for i in self.get_page_items(page, response)
         ]
 
     def get_uncached_items(self):
@@ -151,6 +216,7 @@ class ListTrendingDay(ListStandard):
         list_properties.request_url = 'trending/{tmdb_type}/day'
         list_properties.plugin_name = '{plural} {localized}'
         list_properties.localize = 32178
+        list_properties.stale_hours = 0  # A list for today always waits for new data
         return list_properties
 
 
@@ -178,6 +244,7 @@ class ListAiringToday(ListStandard):
         list_properties.request_url = '{tmdb_type}/airing_today'
         list_properties.plugin_name = '{localized}'
         list_properties.localize = 32181
+        list_properties.stale_hours = 0  # A list for today always waits for new data
         return list_properties
 
 

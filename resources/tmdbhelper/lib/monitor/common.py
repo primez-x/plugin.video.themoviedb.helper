@@ -1,45 +1,12 @@
 from jurialmunkey.ftools import cached_property
-from tmdbhelper.lib.addon.logger import kodi_try_except, kodi_log
-from tmdbhelper.lib.files.futils import validate_join
+from tmdbhelper.lib.addon.logger import kodi_try_except
+from tmdbhelper.lib.addon.plugin import get_condvisibility, get_setting
 from tmdbhelper.lib.api.contains import CommonContainerAPIs
+from tmdbhelper.lib.monitor.ratings import MonitorPartialRatings
 from jurialmunkey.window import WindowPropertySetter
-import threading
-import xbmcgui
-import xbmcvfs
-import json
-
-
-TVDB_AWARDS_KEYS = {
-    'Academy Awards': 'academy',
-    'Golden Globe Awards': 'goldenglobe',
-    'MTV Movie & TV Awards': 'mtv',
-    'Critics\' Choice Awards': 'criticschoice',
-    'Primetime Emmy Awards': 'emmy',
-    'Screen Actors Guild Awards': 'sag',
-    'BAFTA Awards': 'bafta'}
-
-
-_awards_data = None  # Awards data read once for the process and shared by every monitor (read only)
-
-
-def get_awards_data():
-    global _awards_data
-    if _awards_data is not None:
-        return _awards_data
-    try:
-        filepath = validate_join('special://home/addons/plugin.video.themoviedb.helper/resources/jsondata/', 'awards.json')
-        with xbmcvfs.File(filepath, 'r') as file:
-            _awards_data = json.load(file)
-        return _awards_data
-    except (IOError, json.JSONDecodeError):
-        kodi_log('ERROR: Failed to load awards data!')
-        return {'movie': {}, 'tv': {}}
 
 
 class CommonMonitorDetails(CommonContainerAPIs):
-    def __init__(self):
-        self.imdb_top250 = {}
-
     @cached_property
     def lidc(self):
         from tmdbhelper.lib.items.database.listitem import ListItemDetails
@@ -49,9 +16,6 @@ class CommonMonitorDetails(CommonContainerAPIs):
         lidc.extendedinfo = True
         lidc.parent_params = {}
         return lidc
-
-    def get_awards_data(self):
-        return get_awards_data()
 
     @kodi_try_except('lib.monitor.common get_tmdb_id')
     def get_tmdb_id(self, tmdb_type, imdb_id=None, query=None, year=None, episode_year=None):
@@ -75,14 +39,15 @@ class CommonMonitorDetails(CommonContainerAPIs):
         )
 
     @kodi_try_except('lib.monitor.common get_tmdb_id_parent')
-    def get_tmdb_id_parent(self, tmdb_id, item_type, season=None, episode=None):
-        return self.query_database.get_trakt_id(
-            id_value=tmdb_id,
-            id_type='tmdb',
-            item_type=item_type,
-            output_type='tmdb',
+    def get_tmdb_id_parent(self, tmdb_id, item_type, season=None, episode=None, imdb_id=None, tvdb_id=None):
+        if item_type != 'episode':
+            return tmdb_id
+        return self.query_database.get_episode_parent_id(
+            tmdb_id=tmdb_id,
             season=season,
-            episode=episode
+            episode=episode,
+            imdb_id=imdb_id,
+            tvdb_id=tvdb_id,
         )
 
     @kodi_try_except('lib.monitor.common get_identifier_details')
@@ -97,43 +62,19 @@ class CommonMonitorDetails(CommonContainerAPIs):
     def del_identifier_details(self, identifier):
         return self.query_database.del_identifier(identifier)
 
-    def get_tvdb_awards(self, tmdb_type, tmdb_id):
-        info = {}
-        try:
-            awards = self.all_awards[tmdb_type][str(tmdb_id)]
-        except(KeyError, TypeError, AttributeError):
-            return info
-        for t in ['awards_won', 'awards_nominated']:
-            item_awards = awards.get(t)
-            if not item_awards:
-                continue
-            all_awards, all_awards_cr = [], []
-            for cat, lst in item_awards.items():
-                all_awards_cr.append(f'[CR]{cat}' if all_awards else cat)
-                all_awards_cr += lst
-                all_awards += [(f'{cat} {i}') for i in lst]
-                try:
-                    info[f'{TVDB_AWARDS_KEYS[cat]}_{t}'] = len(lst)
-                except(KeyError, TypeError, AttributeError):
-                    continue
-            if all_awards:
-                info[f'total_{t}'] = len(all_awards)
-                info[t] = ' / '.join(all_awards)
-                info[f'{t}_cr'] = '[CR]'.join(all_awards_cr)
-        return info
+    @property
+    def is_ratings_enabled(self):
+        if not get_setting('use_online_ratings'):
+            return False
+        return get_condvisibility('!Skin.HasSetting(TMDbHelper.DisableRatings)')
 
-    def get_detailed_ratings(self, tmdb_type, tmdb_id):
-        from tmdbhelper.lib.items.database.baseview_factories.concrete_classes.ratings import RatingsDict
-        sync = RatingsDict(common_apis=self)
-        sync.tmdb_type = tmdb_type
-        sync.tmdb_id = tmdb_id
-        return sync.data or {}
+    @property
+    def ratings_mode(self):
+        """Details requests prewarm ratings in the item detail service for get_partial_ratings()."""
+        return 'prewarm' if self.is_ratings_enabled else None
 
-    def get_all_ratings(self, tmdb_type, tmdb_id, season=None, episode=None):
-        info = {}
-        info.update(self.get_detailed_ratings(tmdb_type, tmdb_id))
-        info.update(self.get_tvdb_awards(tmdb_type, tmdb_id))
-        return info
+    def get_partial_ratings(self, tmdb_type, tmdb_id, season=None, episode=None, is_current=None):
+        return MonitorPartialRatings(self.lidc, tmdb_type, tmdb_id, season, episode, is_current)
 
 
 class CommonMonitorItem:
@@ -221,10 +162,17 @@ class CommonMonitorItem:
 
             self.set_property(k, v)
 
+    def set_rating_property(self):
+        rating = self.infolabels.get('rating')
+        if rating is None:
+            return
+        self.set_property('rating', f'{rating:.1f}')
+
     def set_properties(self):
         self.set_info_properties(self.art)
         self.set_info_properties(self.unique_ids, affix='id')
         self.set_single_property('premiered', self.infoproperties)  # Set Premiered first from infoproperties to ensure correct formatting for shortdate
+        self.set_rating_property()
         self.set_info_properties(self.infolabels)
         self.set_info_properties(self.infoproperties)
 
@@ -233,75 +181,25 @@ class CommonMonitorItem:
             self.clear_property(k)
 
 
-class _HomeWindowHandle(threading.local):
-    """ The Window(10000) handle of one thread. The monitor threads do not share one handle """
-    window = None
-    generation = 0
-
-
-_home_window_handle = _HomeWindowHandle()
-_home_window_generation = 0  # reset_home_window() changes the value, so each thread makes a fresh handle
-
-
-def get_home_window():
-    """ Return the Window(10000) handle of the calling thread, or None when Kodi cannot give a handle """
-    handle, generation = _home_window_handle, _home_window_generation
-    if handle.window is not None and handle.generation == generation:
-        return handle.window
-    try:
-        window = xbmcgui.Window(10000)
-    except RuntimeError:
-        return
-    handle.window, handle.generation = window, generation
-    return window
-
-
-def reset_home_window():
-    """ Drop the Window(10000) handle of every thread. Call when the service starts or after a handle error """
-    global _home_window_generation
-    _home_window_generation += 1
-
-
-class HomeWindowPropertySetter(WindowPropertySetter):
-    """ Reuse the Window(10000) handle of the thread for every Home window property read and write """
-
-    def get_window(self, use_current_window=False, get_dialog=False):
-        if use_current_window or self.window_id != 10000:
-            return super().get_window(use_current_window, get_dialog)
-        return get_home_window()
-
-
-class CommonMonitorFunctions(HomeWindowPropertySetter, CommonMonitorDetails):
+class CommonMonitorFunctions(WindowPropertySetter, CommonMonitorDetails):
     def __init__(self):
         self.cur_item_instance = None
         self.pre_item_instance = None
         self.cur_ratings_item_instance = None
         self.pre_ratings_item_instance = None
         self.property_prefix = 'ListItem'
-        self.last_set_properties = {}  # Primez: {window_id: {key: value}} last values set by this monitor
         super().__init__()
-
-    @property
-    def last_set_window_properties(self):
-        """ Primez: Last values this monitor set on its window """
-        return self.last_set_properties.setdefault(self.window_id, {})
 
     def clear_property(self, key):
         key = f'{self.property_prefix}.{key}'
-        self.last_set_window_properties.pop(key, None)  # Primez
         self.get_property(key, clear_property=True)
 
     def set_property(self, key, value):
         key = f'{self.property_prefix}.{key}'
         if value is None:
-            self.last_set_window_properties.pop(key, None)  # Primez
             self.get_property(key, clear_property=True)
             return
-        value = f'{value}'
-        if self.last_set_window_properties.get(key) == value:  # Primez: Skip setProperty if unchanged
-            return
-        self.last_set_window_properties[key] = value
-        self.get_property(key, set_property=value)
+        self.get_property(key, set_property=f'{value}')
 
     @kodi_try_except('lib.monitor.common set_properties')
     def set_properties(self, item):
@@ -323,7 +221,6 @@ class CommonMonitorFunctions(HomeWindowPropertySetter, CommonMonitorDetails):
 
     @kodi_try_except('lib.monitor.common clear_properties')
     def clear_properties(self):
-        self.last_set_properties.clear()  # Primez: Forget last values whenever all properties are cleared
         if self.cur_item_instance:
             self.cur_item_instance.clear_properties()
             self.cur_item_instance = None

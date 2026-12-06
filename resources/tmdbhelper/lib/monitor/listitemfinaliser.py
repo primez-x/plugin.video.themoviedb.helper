@@ -9,9 +9,7 @@ class ListItemMonitorFinaliser:
 
     @cached_property
     def ratings_enabled(self):
-        if not get_setting('use_online_ratings'):
-            return False
-        return get_condvisibility("!Skin.HasSetting(TMDbHelper.DisableRatings)")
+        return self.listitem_monitor_functions.is_ratings_enabled
 
     @cached_property
     def artwork_enabled(self):
@@ -76,32 +74,26 @@ class ListItemMonitorFinaliser:
         return self.service_monitor.update_monitor
 
     @property
-    def image_work_lock(self):
-        return self.service_monitor.image_work_lock
-
-    @property
-    def container_lock(self):
-        return self.service_monitor.container_lock
+    def mutex_lock(self):
+        return self.service_monitor.mutex_lock
 
     @property
     def images_monitor(self):
         return self.service_monitor.images_monitor
 
     def ratings(self):
+        """Ratings are set as their providers finish. The item changing stops asking for the rest."""
         if not self.item.is_same_item:  # Dont bother getting if item changed before reached
             return
-        ratings = self.item.all_ratings
-        if not self.item.is_same_item:  # Dont bother setting if item changed before retrieved
-            return
-        self.set_ratings(ratings)
+        for ratings in self.item.partial_ratings:
+            if not self.item.is_same_item:  # Dont bother setting if item changed before retrieved
+                return
+            self.set_ratings(ratings)
 
     def artwork(self):
         if not self.item.is_same_item:  # Dont bother getting if item changed before reached
             return
-        with self.image_work_lock:  # Primez: Image thread holds same lock so dont process same temp files concurrently
-            if not self.item.is_same_item:  # Primez: Item may have changed while waiting for lock
-                return
-            artwork = self.images_monitor.update_artwork(forced=True) or {}
+        artwork = self.images_monitor.update_artwork(forced=True) or {}
         if not self.item.is_same_item:  # Dont bother setting if item changed before retrieved
             return
         self.set_artwork(artwork)
@@ -182,11 +174,11 @@ class ListItemMonitorFinaliser:
         if not self.initial_checks():
             return
 
-        # Set the focused item details first: they need no downloads or image work
-        self.start_process_default()
-
-        # Start the artwork thread next
+        # Set artwork to monitor as priority
         self.start_process_artwork()
+
+        # Set some basic details next
+        self.start_process_default()
 
         # Set ratings
         self.start_process_ratings()
@@ -195,15 +187,15 @@ class ListItemMonitorFinaliser:
 class ListItemMonitorFinaliserContainerMethod(ListItemMonitorFinaliser):
 
     def start_process_default(self):
-        with self.container_lock:
+        with self.mutex_lock:
             self.add_item_listcontainer(self.listitem)  # Add item to container
 
     def set_ratings(self, ratings):
-        with self.container_lock:
+        with self.mutex_lock:
             self.listitem.setProperties(ratings)
 
     def set_artwork(self, artwork):
-        with self.container_lock:
+        with self.mutex_lock:
             self.listitem.setArt(artwork)
 
     def initial_checks(self):

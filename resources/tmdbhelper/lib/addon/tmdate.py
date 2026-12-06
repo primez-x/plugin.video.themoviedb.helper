@@ -104,7 +104,7 @@ def get_region_date(date_obj, region_fmt='dateshort', del_fmt=':%S'):
     from xbmc import getRegion
     xbmc_region = getRegion(region_fmt).replace(del_fmt, '')  # Strip seconds from formatting durations
     date_string = date_obj.strftime(xbmc_region.encode('unicode-escape').decode())  # Avoid UnicodeEncode errors in strftime
-    return date_string.encode().decode('unicode-escape')  # Restore Unicode characters
+    return date_string.encode('raw-unicode-escape').decode('unicode-escape')  # Restore format literals and preserve localized names
 
 
 def is_future_timestamp(time_str, time_fmt="%Y-%m-%dT%H:%M:%S", time_lim=19, utc_convert=False, use_today=False, days=0):
@@ -171,6 +171,14 @@ def get_days_to_air(datetime_object):
     return abs(days), days < 0
 
 
+def convert_timestamp_to_local(time_str):
+    """Format a UTC ISO timestamp in local time, retaining its offset and precision."""
+    if not time_str:
+        return
+    time_obj = datetime.datetime.fromisoformat(time_str.replace('Z', '+00:00'))
+    return time_obj.replace(tzinfo=time_obj.tzinfo or datetime.timezone.utc).astimezone().isoformat()
+
+
 ISO_FORMATS = {
     '%Y-%m-%d': re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}\Z'),
     '%Y-%m-%dT%H:%M:%S': re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\Z'),
@@ -178,7 +186,7 @@ ISO_FORMATS = {
 
 
 def convert_iso_timestamp(time_str, time_fmt):
-    """ Fast path for the two ISO formats that strptime() parses slowly. Returns None for other input """
+    """ Primez: Fast path for the two ISO formats that strptime() parses slowly. Returns None for other input """
     pattern = ISO_FORMATS.get(time_fmt)
     if not pattern or not isinstance(time_str, str) or not pattern.match(time_str):
         return
@@ -193,28 +201,20 @@ def convert_timestamp(time_str, time_fmt="%Y-%m-%dT%H:%M:%S", time_lim=19, utc_c
     if not time_str:
         return
     time_str = time_str[:time_lim] if time_lim else time_str
-    utc_offset = 0
-    if utc_convert:
-        utc_offset = -time.timezone // 3600
-        utc_offset += 1 if time.localtime().tm_isdst > 0 else 0
-    time_obj = convert_iso_timestamp(time_str, time_fmt)
-    if time_obj:
-        return time_obj + datetime.timedelta(hours=utc_offset)
     try:
-        time_obj = datetime.datetime.strptime(time_str, time_fmt)
-        time_obj = time_obj + datetime.timedelta(hours=utc_offset)
-        return time_obj
+        time_obj = convert_iso_timestamp(time_str, time_fmt) or datetime.datetime.strptime(time_str, time_fmt)
     except TypeError:
         try:
             time_obj = datetime.datetime(*(time.strptime(time_str, time_fmt)[0:6]))
-            time_obj = time_obj + datetime.timedelta(hours=utc_offset)
-            return time_obj
         except Exception as exc:
             kodi_log(exc, 1)
             return
     except Exception as exc:
         kodi_log(exc, 1)
         return
+    if utc_convert:
+        time_obj = time_obj.replace(tzinfo=time_obj.tzinfo or datetime.timezone.utc).astimezone().replace(tzinfo=None)
+    return time_obj
 
 
 def age_difference(birthday, deathday=None):

@@ -28,6 +28,10 @@ BASEITEM_COLUMNS = {
     'language': {
         'data': 'TEXT',
     },
+    'deletion': {
+        'data': 'INTEGER DEFAULT 0 NOT NULL',
+        'indexed': True
+    },
 }
 
 MOVIE_COLUMNS = {
@@ -140,12 +144,113 @@ TVSHOW_COLUMNS = {
     },
 }
 
+EPISODE_GROUP_COLUMNS = {
+    'id': {
+        'data': 'TEXT PRIMARY KEY',
+        'foreign_key': 'baseitem(id)',
+    },
+    'tmdb_id': {
+        'data': 'TEXT',
+        'indexed': True,
+        'unique': True,
+    },
+    'tvshow_id': {
+        'data': 'TEXT',
+        'foreign_key': 'tvshow(id)',
+        'indexed': True
+    },
+    'plot': {
+        'data': 'TEXT',
+    },
+    'title': {
+        'data': 'TEXT',
+    },
+    'type': {
+        'data': 'INTEGER',
+    },
+}
+
+EPISODE_GROUP_SEASON_COLUMNS = {
+    'id': {
+        'data': 'TEXT PRIMARY KEY',
+        'foreign_key': 'baseitem(id)',
+    },
+    'tmdb_id': {
+        'data': 'TEXT',
+        'indexed': True,
+        'unique': True,
+    },
+    'tvshow_id': {
+        'data': 'TEXT',
+        'foreign_key': 'tvshow(id)',
+        'indexed': True,
+    },
+    'group_id': {
+        'data': 'TEXT',
+        'foreign_key': 'episode_groups(tmdb_id)',
+        'indexed': True,
+    },
+    'plot': {
+        'data': 'TEXT',
+    },
+    'title': {
+        'data': 'TEXT',
+    },
+    'ordering': {
+        'data': 'INTEGER',
+    },
+    'type': {
+        'data': 'INTEGER',
+    },
+}
+
+EPISODE_GROUP_SEASON_EPISODE_COLUMNS = {
+    'id': {
+        'data': 'TEXT',
+        'foreign_key': 'episode(id)',
+        'indexed': True,
+        'unique': True,
+    },
+    'tmdb_id': {
+        'data': 'INTEGER',
+        'indexed': True,
+    },
+    'tvshow_id': {
+        'data': 'TEXT',
+        'foreign_key': 'tvshow(id)',
+        'indexed': True,
+    },
+    'season_group_id': {
+        'data': 'TEXT',
+        'foreign_key': 'episode_group_seasons(tmdb_id)',
+        'indexed': True,
+        'unique': True,
+    },
+    'group_id': {
+        'data': 'TEXT',
+        'foreign_key': 'episode_groups(tmdb_id)',
+        'indexed': True,
+    },
+    'season': {
+        'data': 'INTEGER',
+    },
+    'episode': {
+        'data': 'INTEGER',
+    },
+    'ordering': {
+        'data': 'INTEGER',
+    },
+}
+
 SEASON_COLUMNS = {
     'id': {
         'data': 'TEXT PRIMARY KEY',
         'foreign_key': 'baseitem(id)',
     },
     'season': {
+        'data': 'INTEGER',
+    },
+    'episode_count': {
         'data': 'INTEGER',
     },
     'year': {
@@ -275,99 +380,37 @@ COLLECTION_COLUMNS = {
 
 RATINGS_COLUMNS = {
     'id': {
-        'data': 'TEXT PRIMARY KEY',
+        'data': 'TEXT',
         'foreign_key': 'baseitem(id)',
+        'indexed': True,
+        'unique': True,
     },
-    'top250': {
-        'data': 'INTEGER',
-    },
-    'tmdb_rating': {
-        'data': 'INTEGER',
-    },
-    'tmdb_votes': {
-        'data': 'INTEGER',
-    },
-    'imdb_rating': {
-        'data': 'INTEGER',
-    },
-    'imdb_votes': {
-        'data': 'INTEGER',
-    },
-    'rottentomatoes_rating': {
-        'data': 'INTEGER',
-    },
-    'rottentomatoes_usermeter': {
-        'data': 'INTEGER',
-    },
-    'rottentomatoes_userreviews': {
-        'data': 'INTEGER',
-    },
-    'rottentomatoes_reviewstotal': {
-        'data': 'INTEGER',
-    },
-    'rottentomatoes_reviewsfresh': {
-        'data': 'INTEGER',
-    },
-    'rottentomatoes_reviewsrotten': {
-        'data': 'INTEGER',
-    },
-    'rottentomatoes_consensus': {
+    'provider': {
         'data': 'TEXT',
+        'unique': True,
     },
-    'rottentomatoes_image': {
+    'key': {
         'data': 'TEXT',
+        'unique': True,
     },
-    'metacritic_rating': {
-        'data': 'INTEGER',
+    'value': {
+        'data': '',  # No declared type, so that values keep their own type
     },
-    'trakt_rating': {
-        'data': 'INTEGER',
-    },
-    'trakt_votes': {
-        'data': 'INTEGER',
-    },
-    'letterboxd_rating': {
-        'data': 'INTEGER',
-    },
-    'letterboxd_votes': {
-        'data': 'INTEGER',
-    },
-    'mdblist_rating': {
-        'data': 'INTEGER',
-    },
-    'mdblist_votes': {
-        'data': 'INTEGER',
-    },
-    'awards': {
+}
+
+RATINGS_PROVIDER_COLUMNS = {
+    'id': {
         'data': 'TEXT',
+        'foreign_key': 'baseitem(id)',
+        'indexed': True,
+        'unique': True,
     },
-    'goldenglobe_wins': {
-        'data': 'INTEGER',
-    },
-    'goldenglobe_nominations': {
-        'data': 'INTEGER',
-    },
-    'oscar_wins': {
-        'data': 'INTEGER',
-    },
-    'oscar_nominations': {
-        'data': 'INTEGER',
-    },
-    'award_wins': {
-        'data': 'INTEGER',
-    },
-    'award_nominations': {
-        'data': 'INTEGER',
-    },
-    'emmy_wins': {
-        'data': 'INTEGER',
-    },
-    'emmy_nominations': {
-        'data': 'INTEGER',
+    'provider': {
+        'data': 'TEXT',
+        'unique': True,
     },
     'expiry': {
         'data': 'INTEGER',
-        'indexed': True
     },
 }
 
@@ -798,7 +841,6 @@ USER_ART_COLUMNS = {
     },
     'parent_id': {
         'data': 'TEXT',
-        'foreign_key': 'baseitem(id)',
         'indexed': True,
         'unique': True,
     },
@@ -943,124 +985,124 @@ SIMPLECACHE_COLUMNS = {
     },
     'plays': {
         'data': 'INTEGER DEFAULT 0',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncWatched', ),
+        'sync': 'SyncWatched',
         'indexed': True
     },
     'aired_episodes': {
         'data': 'INTEGER',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncWatched', ),
+        'sync': 'SyncAiredEpisodes',
         'indexed': True
     },
     'watched_episodes': {
         'data': 'INTEGER',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncWatched', ),
+        'sync': 'SyncWatched',
         'indexed': True
     },
     'reset_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncWatched', )
+        'sync': 'SyncWatched'
     },
     'last_watched_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncWatched', ),
+        'sync': 'SyncWatched',
         'indexed': True
     },
     'last_updated_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncWatched', ),
+        'sync': 'SyncWatched',
         'indexed': True
     },
     'rating': {
         'data': 'INTEGER',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncRatings', )
+        'sync': 'SyncRatings'
     },
     'rated_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncRatings', )
+        'sync': 'SyncRatings'
     },
     'favorites_rank': {
         'data': 'INTEGER DEFAULT 0',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncFavorites', )
+        'sync': 'SyncFavorites'
     },
     'favorites_listed_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncFavorites', )
+        'sync': 'SyncFavorites'
     },
     'favorites_notes': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncFavorites', )
+        'sync': 'SyncFavorites'
     },
     'watchlist_rank': {
         'data': 'INTEGER DEFAULT 0',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncWatchlist', ),
+        'sync': 'SyncWatchlist',
         'indexed': True
     },
     'watchlist_listed_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncWatchlist', ),
+        'sync': 'SyncWatchlist',
         'indexed': True
     },
     'watchlist_notes': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncWatchlist', )
+        'sync': 'SyncWatchlist'
     },
     'collection_last_collected_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncCollection', ),
+        'sync': 'SyncCollection',
         'indexed': True
     },
     'collection_last_updated_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncCollection', )
+        'sync': 'SyncCollection'
     },
     'playback_progress': {
         'data': 'INTEGER',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncPlayback', ),
+        'sync': 'SyncPlayback',
         'indexed': True
     },
     'playback_paused_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncPlayback', ),
+        'sync': 'SyncPlayback',
         'indexed': True
     },
     'playback_id': {
         'data': 'INTEGER',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncPlayback', ),
+        'sync': 'SyncPlayback',
         'indexed': True
     },
     'progress_watched_hidden_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncHiddenProgressWatched', ),
+        'sync': 'SyncHiddenProgressWatched',
         'indexed': True
     },
     'progress_collected_hidden_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncHiddenProgressCollected', ),
+        'sync': 'SyncHiddenProgressCollected',
         'indexed': True
     },
     'calendar_hidden_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncHiddenCalendar', ),
+        'sync': 'SyncHiddenCalendar',
         'indexed': True
     },
     'dropped_hidden_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncHiddenDropped', ),
+        'sync': 'SyncHiddenDropped',
         'indexed': True
     },
     'next_episode_id': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncNextEpisodes', ),
+        'sync': 'SyncNextEpisodes',
         'indexed': True
     },
     'next_episode_aired_at': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncNextEpisodes', ),
+        'sync': 'SyncNextEpisodes',
         'indexed': True
     },
     'upnext_episode_id': {
         'data': 'TEXT',
-        'sync': ('tmdbhelper.lib.sync.synctype', 'SyncAllNextEpisodes', ),
+        'sync': 'SyncAllNextEpisodes',
         'indexed': True
     },
 }
@@ -1077,5 +1119,41 @@ LACTIVITIES_COLUMNS = {
     'expiry': {
         'data': 'INTEGER',
         'indexed': True
+    },
+}
+
+STORED_METADATA_COLUMNS = {
+    'id': {
+        'data': 'TEXT PRIMARY KEY',
+        'indexed': True
+    },
+    'item_id': {
+        'data': 'TEXT',
+        'foreign_key': 'baseitem(id)',
+        'indexed': True
+    },
+    'family_id': {
+        'data': 'TEXT',
+        'indexed': True
+    },
+    'reads_other_items': {
+        'data': 'INTEGER DEFAULT 0 NOT NULL',
+        'indexed': True
+    },
+    'data': {
+        'data': 'TEXT',
+    },
+    'used': {
+        'data': 'INTEGER',
+        'indexed': True
+    },
+}
+
+STORED_METADATA_STATE_COLUMNS = {
+    'id': {
+        'data': 'TEXT PRIMARY KEY',
+    },
+    'data': {
+        'data': 'TEXT',
     },
 }

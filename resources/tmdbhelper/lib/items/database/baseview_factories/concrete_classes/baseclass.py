@@ -1,7 +1,6 @@
 from jurialmunkey.ftools import cached_property
 from tmdbhelper.lib.items.database.basedata import ItemDetailsDatabaseAccess
 from tmdbhelper.lib.addon.consts import DATALEVEL_MAX
-from jurialmunkey.locker import MutexPropLock
 
 
 class BaseList(ItemDetailsDatabaseAccess):
@@ -39,28 +38,33 @@ class BaseList(ItemDetailsDatabaseAccess):
     def parent_item_data(self):
         return self.get_parent_data(self.mediatype, self.season, self.episode)
 
-    def get_parent_data(self, mediatype, season=None, episode=None, cache_refresh=None, cache_translations=False):
+    def get_parent_data(
+        self,
+        mediatype,
+        season=None,
+        episode=None,
+        cache_refresh=None,
+        cache_translations=False,
+        sync_details=True,
+    ):
         from tmdbhelper.lib.items.database.baseitem_factories.factory import BaseItemFactory
-        lockname = '.'.join([f'{i}' for i in (self.tmdb_type, self.tmdb_id, season, episode) if i is not None])
-        with MutexPropLock(f'Database.ItemDetails.{lockname}.lockfile'):
-            try:
-                base_dbc = BaseItemFactory(mediatype)
-                base_dbc.mediatype = mediatype
-                base_dbc.tmdb_id = self.tmdb_id
-                base_dbc.tmdb_type = self.tmdb_type
-                base_dbc.season = season
-                base_dbc.episode = episode
-                base_dbc.cache_refresh = cache_refresh
-                base_dbc.cache_translations = cache_translations
-                base_dbc.common_apis = self.common_apis
-                base_dbc.connection = self.connection
-                base_dbc.cache = self.cache
-            except (TypeError, KeyError, IndexError, ValueError):
-                return
-            return base_dbc.data
+        base_dbc = BaseItemFactory(mediatype)
+        base_dbc.tmdb_id = self.tmdb_id
+        base_dbc.season = season
+        base_dbc.episode = episode
+        base_dbc.cache_refresh = cache_refresh
+        base_dbc.cache_translations = cache_translations
+        base_dbc.sync_details = sync_details
+        base_dbc.common_apis = self.common_apis
+        return base_dbc.data
+
+    def get_parent_precache(self, mediatype, season=None, cache_refresh=None):
+        """Ensure a parent's rows exist for joins. Synced play data is not read, so the
+        item detail service does not wait for a sync check."""
+        return self.get_parent_data(mediatype, season, cache_refresh=cache_refresh, sync_details=False)
 
     def get_unmapped_data(self):
-        with self.connection.open():
+        with self.cache.session():
             data = self.get_cached_list_values(
                 self.cached_data_table,
                 self.cached_data_keys,

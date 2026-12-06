@@ -2,19 +2,23 @@
 # -*- coding: utf-8 -*-
 from tmdbhelper.lib.addon.logger import kodi_log, TimerFunc
 from tmdbhelper.lib.addon.plugin import get_setting, get_version
+from tmdbhelper.lib.files.dbconnection import DatabaseSession
 from tmdbhelper.lib.files.futils import FileUtils
-from contextlib import contextmanager
-import re
+from jurialmunkey.ftools import cached_property
+from contextlib import closing
+from hashlib import sha256
+from operator import attrgetter, methodcaller
 import sqlite3
+import struct
 
 
 DEFAULT_TABLE = 'simplecache'
 DATABASE_NAME = 'database_07'
-VACUUM_FREE_RATIO = 0.05  # VACUUM rewrites the whole file, so VACUUM only when this share of pages is free. Half empty pages also shrink, so a low share is enough
+VACUUM_FREE_RATIO = 0.05  # Primez: VACUUM rewrites the whole file, so VACUUM only when this share of pages is free. Half empty pages also shrink, so a low share is enough
 
 
 def vacuum_if_fragmented(connection, name, ratio=VACUUM_FREE_RATIO):
-    """ VACUUM the database of connection only when free pages are more than ratio of the file """
+    """ Primez: VACUUM the database of connection only when free pages are more than ratio of the file """
     page_count = connection.execute('PRAGMA page_count').fetchone()[0]
     freelist_count = connection.execute('PRAGMA freelist_count').fetchone()[0]
     if not page_count or freelist_count / page_count <= ratio:
@@ -31,6 +35,8 @@ class DatabaseCore:
     _fileutils = FileUtils()  # Import to use plugin addon_data folder not the module one
     _db_timeout = 60.0
     _db_read_timeout = 1.0
+    # Large SQLite mappings can exhaust the address space on 32-bit Kodi.
+    _db_mmap_size = 0 if struct.calcsize('P') == 4 else 256 * 1024 * 1024
     database_version = 1
     database_changes = {}
 
@@ -41,7 +47,8 @@ class DatabaseCore:
         filename = filename or 'defaultcache.db'
 
         self._db_file = self._fileutils.get_file_path(basefolder, filename, join_addon_data=basefolder == folder)
-        self._sc_name = f'{folder}_{filename}_databaserowfactory_{get_version()}'
+        database_id = sha256(self._db_file.encode('utf-8')).hexdigest()
+        self._sc_name = f'{folder}_{filename}_databaserowfactory_{get_version()}_{database_id}'
         self.check_database_initialization()
         self.kodi_log(f"CACHE: Initialized: {self._sc_name} - Thread Safety Level: {sqlite3.threadsafety} - SQLite v{sqlite3.sqlite_version}")
 
@@ -82,192 +89,113 @@ class DatabaseCore:
             self.init_database()
             return
 
-    def set_pragmas(self, connection, persistent=False, create=False):
-        cursor = connection.cursor()
-        try:
-            cursor.execute("PRAGMA synchronous=NORMAL")
-            cursor.execute("PRAGMA foreign_keys=ON")
-            if create:
-                # The database file keeps WAL mode, so only the session initialisation sets WAL mode.
-                cursor.execute("PRAGMA journal_mode=WAL")
-            if persistent:
-                # CoreELEC runs Kodi's Python process as ARM32. Cap mmap at
-                # 16 MiB per connection to preserve fast reads without the
-                # address-space pressure caused by the previous 256 MiB setting.
-                # Only connections that run many queries use mmap: a one-shot
-                # connection pays the map and unmap cost for one query.
-                cursor.execute("PRAGMA mmap_size=16777216")
-        finally:
-            cursor.close()
+    def set_pragmas(self, connection):
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute(f"PRAGMA mmap_size={self._db_mmap_size}")
         return connection
 
     def init_database(self):
-        # import xbmcvfs
         from jurialmunkey.locker import MutexPropLock
         with MutexPropLock(f'{self._db_file}.lockfile', kodi_log=self.kodi_log):
-            if self.database_initialized:
-                return True
-            # if xbmcvfs.exists(self._db_file):
-            #     self.set_database_init()
-            #     return
-            if not self.create_database():
-                return False
+            self.create_database()
             self.set_database_init()
-        return True
 
     def create_database(self):
-        connection = None
         try:
             with TimerFunc(f'CACHE: Initialisation {self._db_file} took:'):
                 self.kodi_log(f'CACHE: Initialising...\n{self._db_file}\n{self._sc_name}', 1)
-                connection = sqlite3.connect(self._db_file, timeout=self._db_timeout)
-                with connection:
-                    self.set_pragmas(connection, create=True)
+                with closing(self.connect()) as connection:
                     self.create_database_execute(connection)
-            return True
         except Exception as error:
             self.kodi_log(f'CACHE: Exception while initializing _database: {error}\n{self._sc_name}', 1)
-            return False
-        finally:
-            if connection:
-                connection.close()
 
-    def get_database(self, read_only=False, log_level=1, persistent=False):
+    def connect(self):
+        """Open a connection that the calling thread owns and must close.
+        Statements autocommit unless they run in a transaction()."""
+        connection = sqlite3.connect(self._db_file, timeout=self._db_timeout, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        return self.set_pragmas(connection)
+
+    def get_database(self, read_only=False, log_level=1):
+        """Open a connection for sync providers that manage their own transactions.
+        The caller owns the connection and must close it, e.g. with contextlib.closing."""
         timeout = self._db_read_timeout if read_only else self._db_timeout
-        connection = None
         try:
             connection = sqlite3.connect(self._db_file, timeout=timeout)
-            connection.row_factory = sqlite3.Row
-            return self.set_pragmas(connection, persistent=persistent)
         except Exception as error:
-            if connection:
-                connection.close()
             self.kodi_log(f'CACHE: ERROR while retrieving _database: {error}\n{self._sc_name}', log_level)
             return
+        connection.row_factory = sqlite3.Row
+        return self.set_pragmas(connection)
 
-    def database_execute(self, connection, query, data=None):
+    @cached_property
+    def sessions(self):
+        return DatabaseSession(self)
+
+    def session(self):
+        """Use the current thread's connection, opening and closing one if it has none."""
+        return self.sessions.open()
+
+    def transaction(self):
+        """Write atomically in the current thread's session."""
+        return self.sessions.transaction()
+
+    def database_execute(self, cursor, query, data=None):
         try:
             if not data:
-                return connection.execute(query)
+                return cursor.execute(query)
             if isinstance(data, list):
-                return connection.executemany(query, data)
-            return connection.execute(query, data)
+                return cursor.executemany(query, data)
+            return cursor.execute(query, data)
         except sqlite3.OperationalError as operational_exception:
             self.kodi_log(f'CACHE: database OPERATIONAL ERROR! -- {operational_exception}\n{self._sc_name}\n--query--\n{query}\n--data--\n{data}', 2)
-            raise
         except Exception as other_exception:
             self.kodi_log(f'CACHE: database OTHER ERROR! -- {other_exception}\n{self._sc_name}\n--query--\n{query}\n--data--\n{data}', 2)
-            raise
 
-    def execute_sql(self, query, data=None, read_only=False, connection=None):
-        if connection:
-            return self.database_execute(connection, query, data=data)
+    def get_session_result(self, scope, query, data, get_result):
+        """Execute in a scope of the thread's session; read the result before the cursor closes."""
+        with scope() as connection:
+            cursor = connection.cursor()
+            try:
+                if self.database_execute(cursor, query, data) is None:
+                    return
+                return get_result(cursor)
+            finally:
+                cursor.close()
 
-        database_connection = None
+    def get_result(self, scope, query, data, get_result):
         try:
-            database_connection = self.get_database(read_only=read_only)
-            if not database_connection:
-                return
-            with database_connection:
-                cursor = self.database_execute(database_connection, query, data=data)
-            if not cursor:
-                database_connection.close()
-            return cursor
+            return self.get_session_result(scope, query, data, get_result)
         except Exception as database_exception:
-            if database_connection:
-                database_connection.close()
-            self.kodi_log(f'CACHE: database GET DATABASE ERROR! -- {database_exception}\n{self._sc_name} -- read_only: {read_only}', 2)
+            self.kodi_log(f'CACHE: database GET DATABASE ERROR! -- {database_exception}\n{self._sc_name}', 2)
 
-    @staticmethod
-    def close_cursor(cursor, close_connection=False):
-        if not cursor:
-            return
-        connection = cursor.connection if close_connection else None
+    def execute_sql(self, query, data=None):
+        """Write in a transaction; return the number of rows changed, or None after an error."""
+        return self.get_result(self.transaction, query, data, attrgetter('rowcount'))
+
+    def fetch_all(self, query, data=None):
+        return self.get_result(self.session, query, data, methodcaller('fetchall'))
+
+    def fetch_one(self, query, data=None):
+        return self.get_result(self.session, query, data, methodcaller('fetchone'))
+
+    def vacuum(self):
+        """VACUUM cannot run in a transaction, so it runs in the session directly.
+        Returns True after a VACUUM. Skips a compact file (see vacuum_if_fragmented)."""
         try:
-            cursor.close()
-        finally:
-            if connection:
-                connection.close()
-
-    def execute_sql_and_close(self, query, data=None, read_only=False):
-        cursor = self.execute_sql(query, data=data, read_only=read_only)
-        self.close_cursor(cursor, close_connection=True)
-
-    @contextmanager
-    def write_connection(self, connection=None, raise_errors=True):
-        """
-        Run several statements on one connection in one transaction.
-        Uses the given connection when the caller already has one open. Errors on that connection always go to the caller.
-        Yields None when the database cannot open.
-        On an error, logs the error and rolls back the transaction.
-        Then raises the error again if raise_errors, so the caller does not treat a rolled back write as a success.
-        """
-        if connection is not None:
-            yield connection
-            return
-        database_connection = self.get_database()
-        if not database_connection:
-            yield None
-            return
-        try:
-            with database_connection:
-                yield database_connection
+            with self.session() as connection:
+                return vacuum_if_fragmented(connection, self._db_file)
         except Exception as database_exception:
-            self.kodi_log(f'CACHE: database WRITE ERROR! -- {database_exception}\n{self._sc_name}', 2)
-            if raise_errors:
-                raise
-        finally:
-            database_connection.close()
-
-    def vacuum_if_fragmented(self, ratio=VACUUM_FREE_RATIO):
-        """ VACUUM only when free pages are more than ratio of the file. Returns True after a VACUUM """
-        connection = self.get_database()
-        if not connection:
+            self.kodi_log(f'CACHE: database VACUUM ERROR! -- {database_exception}\n{self._sc_name}', 2)
             return False
-        try:
-            return vacuum_if_fragmented(connection, self._db_file, ratio)
-        except Exception as database_exception:
-            self.kodi_log(f'CACHE: VACUUM ERROR! -- {database_exception}\n{self._sc_name}', 2)
-            return False
-        finally:
-            connection.close()
 
     @property
     def database_tables(self):
         return {}
 
     def create_database_execute(self, connection):
-
-        def execute(cursor, query):
-            try:
-                return cursor.execute(query)
-            except Exception as error:
-                self.kodi_log(
-                    f'CACHE: Exception while initializing _database: {error}\n'
-                    f'{self._sc_name} - {query}',
-                    1)
-                raise
-
-        def migration_already_applied(cursor, query):
-            match = re.match(
-                r'^\s*ALTER\s+TABLE\s+([A-Za-z_]\w*)\s+ADD(?:\s+COLUMN)?\s+([A-Za-z_]\w*)\b',
-                query,
-                flags=re.IGNORECASE)
-            if not match:
-                return False
-            table, column = match.groups()
-            table_columns = execute(cursor, f'PRAGMA table_info("{table}")').fetchall()
-            if not table_columns:
-                current_columns = next((
-                    columns
-                    for current_table, columns in self.database_tables.items()
-                    if current_table.casefold() == table.casefold()
-                ), None)
-                return bool(current_columns) and any(
-                    current_column.casefold() == column.casefold()
-                    for current_column in current_columns
-                )
-            return any(row[1].casefold() == column.casefold() for row in table_columns)
 
         def create_column_data(columns):
             return [
@@ -292,44 +220,52 @@ class DatabaseCore:
             return ['UNIQUE ({})'.format(', '.join(keys))]
 
         cursor = connection.cursor()
-        try:
-            execute(cursor, "BEGIN")
-            this_database_version = execute(cursor, "PRAGMA user_version").fetchone()[0]
+        this_database_version = cursor.execute("PRAGMA user_version").fetchone()[0]
 
-            # OLD DATABASE SCHEME: APPLY MODIFICATIONS
-            if this_database_version and this_database_version < self.database_version:
-                for version, changes in self.database_changes.items():
-                    if version <= this_database_version:
-                        continue
-                    for query in changes:
-                        if migration_already_applied(cursor, query):
-                            continue
-                        execute(cursor, query)
+        # OLD DATABASE SCHEME: APPLY MODIFICATIONS
+        if this_database_version and this_database_version < self.database_version:
+            for version, changes in self.database_changes.items():
+                if version <= this_database_version:
+                    continue
+                for query in changes:
+                    try:
+                        cursor.execute(query)
+                    except Exception as error:
+                        self.kodi_log(f'CACHE: Exception while initializing _database: {error}\n{self._sc_name} - {query}', 1)
 
-            # CREATE TABLES IF NOT EXISTS
-            for table, columns in self.database_tables.items():
-                query = []
-                query += create_column_data(columns)
-                query += create_column_fkey(columns)
-                query += create_column_uids(columns)
-                query = 'CREATE TABLE IF NOT EXISTS {table}({query})'.format(table=table, query=', '.join(query))
-                execute(cursor, query)
+        # CREATE TABLES IF NOT EXISTS
+        for table, columns in self.database_tables.items():
+            query = []
+            query += create_column_data(columns)
+            query += create_column_fkey(columns)
+            query += create_column_uids(columns)
+            query = 'CREATE TABLE IF NOT EXISTS {table}({query})'.format(table=table, query=', '.join(query))
+            try:
+                cursor.execute(query)
+            except Exception as error:
+                self.kodi_log(f'CACHE: Exception while initializing _database: {error}\n{self._sc_name} - {query}', 1)
 
-            # CREATE INDICIES
-            for table, columns in self.database_tables.items():
-                for column, v in columns.items():
-                    if not v.get('indexed'):
-                        continue
-                    query = 'CREATE INDEX IF NOT EXISTS {table}_{column}_x ON {table}({column})'.format(table=table, column=column)
-                    execute(cursor, query)
+        # CREATE INDICIES
+        for table, columns in self.database_tables.items():
+            for column, v in columns.items():
+                if not v.get('indexed'):
+                    continue
+                query = 'CREATE INDEX IF NOT EXISTS {table}_{column}_x ON {table}({column})'.format(table=table, column=column)
+                try:
+                    cursor.execute(query)
+                except Exception as error:
+                    self.kodi_log(f'CACHE: Exception while initializing _database: {error}\n{self._sc_name} - {query}', 1)
 
-            # DO SOME DATABASE MAINTENENCE IF DB VERSION INCREASED
-            if this_database_version < self.database_version:
-                # UPDATE DATABASE VERSION
+        # DO SOME DATABASE MAINTAINENCE IF DB VERSION INCREASED
+        if this_database_version < self.database_version:
+            # UPDATE DATABASE VERSION
+            try:
                 query = f"PRAGMA user_version = {self.database_version}"
-                execute(cursor, query)
-        finally:
-            cursor.close()
+                cursor.execute(query)
+            except Exception as error:
+                self.kodi_log(f'CACHE: Exception while initializing _database: {error}\n{self._sc_name} - {query}', 1)
+
+        return connection
 
 
 class DatabaseStatements:
@@ -349,15 +285,19 @@ class DatabaseStatements:
 
     @staticmethod
     def insert_or_update_if_null(table, keys=('id', ), conflict_constraint='id'):
+        conflict_keys = tuple(k.strip() for k in conflict_constraint.split(','))
+        update_keys = ', '.join(
+            f'{k}=ifnull({k},excluded.{k})' for k in keys if k not in conflict_keys)
+        update_clause = f'DO UPDATE SET {update_keys}' if update_keys else 'DO NOTHING'
         return (
             'INSERT INTO {table}({keys}) VALUES ({values}) '
-            'ON CONFLICT ({conflict_constraint}) DO UPDATE SET {update_keys} '
+            'ON CONFLICT ({conflict_constraint}) {update_clause} '
         ).format(
             table=table,
             keys=', '.join(keys),
             values=', '.join(['?' for _ in keys]),
             conflict_constraint=conflict_constraint,
-            update_keys=', '.join([f'{k}=ifnull({k},excluded.{k})' for k in keys])
+            update_clause=update_clause
         )
 
     @staticmethod
@@ -393,7 +333,9 @@ class DatabaseStatements:
 
 
 class DatabaseMethod:
-    def set_list_values(self, table=DEFAULT_TABLE, keys=(), values=(), overwrite=False, connection=None):
+    """Statements run in the current thread's session; results are fetched before it closes."""
+
+    def set_list_values(self, table=DEFAULT_TABLE, keys=(), values=(), overwrite=False):
         if not values:
             return
         statement = (
@@ -401,138 +343,56 @@ class DatabaseMethod:
             if not overwrite else
             DatabaseStatements.insert_or_replace
         )
-        cursor = self.execute_sql(
-            statement(table, keys),
-            values,
-            connection=connection)
-        if not connection and cursor:
-            self.close_cursor(cursor, close_connection=True)
+        self.execute_sql(statement(table, keys), values)
 
-    def get_list_values(self, table=DEFAULT_TABLE, keys=(), values=(), conditions=None, connection=None):
-        cursor = self.execute_sql(
-            DatabaseStatements.select(table, keys, conditions),
-            data=values,
-            read_only=True,
-            connection=connection)
+    def get_list_values(self, table=DEFAULT_TABLE, keys=(), values=(), conditions=None):
+        return self.fetch_all(DatabaseStatements.select(table, keys, conditions), values)
 
-        if not cursor:
-            return
+    def del_list_values(self, table=DEFAULT_TABLE, values=(), conditions=None):
+        self.execute_sql(DatabaseStatements.delete_item(table, conditions), values)
 
-        try:
-            data = cursor.fetchall()
-        finally:
-            if not connection:
-                self.close_cursor(cursor, close_connection=True)
-
-        return data
-
-    def del_list_values(self, table=DEFAULT_TABLE, values=(), conditions=None, connection=None):
-        cursor = self.execute_sql(
-            DatabaseStatements.delete_item(table, conditions),
-            data=values,
-            connection=connection)
-        if not connection and cursor:
-            self.close_cursor(cursor, close_connection=True)
-
-    def set_or_update_null_list_values(self, table=DEFAULT_TABLE, keys=(), values=(), conflict_constraint='id', connection=None):
+    def set_or_update_null_list_values(self, table=DEFAULT_TABLE, keys=(), values=(), conflict_constraint='id'):
         if not values:
             return
         statement = DatabaseStatements.insert_or_update_if_null
-        cursor = self.execute_sql(
-            statement(table, keys, conflict_constraint=conflict_constraint),
-            values,
-            connection=connection)
-        if not connection and cursor:
-            self.close_cursor(cursor, close_connection=True)
+        self.execute_sql(statement(table, keys, conflict_constraint=conflict_constraint), values)
 
-    def get_values(self, table=DEFAULT_TABLE, item_id=None, keys=(), connection=None):
-        cursor = self.execute_sql(
-            DatabaseStatements.select_limit(table, keys),
-            data=(item_id, ),
-            read_only=True,
-            connection=connection)
+    def get_values(self, table=DEFAULT_TABLE, item_id=None, keys=()):
+        return self.fetch_one(DatabaseStatements.select_limit(table, keys), (item_id, ))
 
-        if not cursor:
-            return
-
-        try:
-            data = cursor.fetchone()
-        finally:
-            if not connection:
-                self.close_cursor(cursor, close_connection=True)
-
-        return data
-
-    def set_item_values(self, table=DEFAULT_TABLE, item_id=None, keys=(), values=(), connection=None):
+    def set_item_values(self, table=DEFAULT_TABLE, item_id=None, keys=(), values=()):
         """ Create a new row at id=item_id (or update if it exists) and then update null values with new data """
-        with self.write_connection(connection, raise_errors=False) as connection:  # A failed cache write only logs
-            if connection is None:
-                return
-            self.create_item(
-                table=table,
-                item_id=item_id,
-                connection=connection)
-            self.execute_sql(
-                DatabaseStatements.update_if_null(table, keys),
-                data=(*values, item_id, ),
-                connection=connection)
+        with self.transaction():
+            self.create_item(table=table, item_id=item_id)
+            self.execute_sql(DatabaseStatements.update_if_null(table, keys), (*values, item_id, ))
 
-    def set_many_values(self, table=DEFAULT_TABLE, keys=(), data=None, connection=None):
+    def set_many_values(self, table=DEFAULT_TABLE, keys=(), data=None):
         """ data={item_id: ((key, value), (key, value))} """
-        with self.write_connection(connection, raise_errors=False) as connection:  # A failed cache write only logs
-            if connection is None:
-                return
+        with self.transaction():
             # Create new rows if items dont exist
-            self.create_many_items(
-                table=table,
-                item_ids=[item_id for item_id in data.keys()],
-                connection=connection)
+            self.create_many_items(table=table, item_ids=[item_id for item_id in data.keys()])
             self.execute_sql(
                 DatabaseStatements.update_if_null(table, keys),
-                data=[(*values, item_id, ) for item_id, values in data.items()],
-                connection=connection)
+                [(*values, item_id, ) for item_id, values in data.items()])
 
-    def del_column_values(self, table=DEFAULT_TABLE, keys=(), item_type=None, connection=None):
-        cursor = self.execute_sql(
+    def del_column_values(self, table=DEFAULT_TABLE, keys=(), item_type=None):
+        self.execute_sql(
             DatabaseStatements.delete_keys(
                 table, keys,
                 conditions=None if item_type is None else 'item_type=?'),
-            data=None if item_type is None else (item_type, ),
-            connection=connection)
-        if not connection and cursor:
-            self.close_cursor(cursor, close_connection=True)
+            None if item_type is None else (item_type, ))
 
-    def del_item(self, table=DEFAULT_TABLE, item_id=None, connection=None):
-        cursor = self.execute_sql(
-            DatabaseStatements.delete_item(table),
-            data=(item_id, ),
-            connection=connection)
-        if not connection and cursor:
-            self.close_cursor(cursor, close_connection=True)
+    def del_item(self, table=DEFAULT_TABLE, item_id=None):
+        self.execute_sql(DatabaseStatements.delete_item(table), (item_id, ))
 
-    def del_item_like(self, table=DEFAULT_TABLE, item_id=None, connection=None):
-        cursor = self.execute_sql(
-            DatabaseStatements.delete_item(table, conditions='id LIKE ?'),
-            data=(item_id, ),
-            connection=connection)
-        if not connection and cursor:
-            self.close_cursor(cursor, close_connection=True)
+    def del_item_like(self, table=DEFAULT_TABLE, item_id=None):
+        self.execute_sql(DatabaseStatements.delete_item(table, conditions='id LIKE ?'), (item_id, ))
 
-    def create_item(self, table=DEFAULT_TABLE, item_id=None, connection=None):
-        cursor = self.execute_sql(
-            DatabaseStatements.insert_or_ignore(table),
-            data=(item_id,),
-            connection=connection)
-        if not connection and cursor:
-            self.close_cursor(cursor, close_connection=True)
+    def create_item(self, table=DEFAULT_TABLE, item_id=None):
+        self.execute_sql(DatabaseStatements.insert_or_ignore(table), (item_id, ))
 
-    def create_many_items(self, table=DEFAULT_TABLE, item_ids=(), connection=None):
-        cursor = self.execute_sql(
-            DatabaseStatements.insert_or_ignore(table),
-            data=[(item_id,) for item_id in item_ids],
-            connection=connection)
-        if not connection and cursor:
-            self.close_cursor(cursor, close_connection=True)
+    def create_many_items(self, table=DEFAULT_TABLE, item_ids=()):
+        self.execute_sql(DatabaseStatements.insert_or_ignore(table), [(item_id, ) for item_id in item_ids])
 
 
 class Database(DatabaseCore, DatabaseMethod):

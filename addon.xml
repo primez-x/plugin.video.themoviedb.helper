@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <addon id="plugin.video.themoviedb.helper"
-version="6.17.3.18"
+version="6.22.7.1"
 name="TMDb Helper"
 provider-name="jurialmunkey">
 <requires>
@@ -8,8 +8,8 @@ provider-name="jurialmunkey">
   <import addon="script.module.requests" version="2.9.1"/>
   <import addon="script.module.pil" version="1.1.7"/>
   <import addon="script.module.addon.signals" version="0.0.6" />
-  <import addon="script.module.jurialmunkey" version="0.2.35" />
-  <import addon="script.module.infotagger" version="0.0.5" />
+  <import addon="script.module.jurialmunkey" version="0.2.39" />
+  <import addon="script.module.infotagger" version="0.1.0" />
   <import addon="script.module.qrcode" version="6.1.0" />
 </requires>
 <extension point="xbmc.python.pluginsource" library="resources/plugin.py">
@@ -46,7 +46,15 @@ provider-name="jurialmunkey">
     <screenshot>resources/screenshot-01.jpg</screenshot>
     <screenshot>resources/screenshot-02.jpg</screenshot>
   </assets>
-  <news>version 6.17.3.18
+  <news>version 6.22.7.1
+- Based on TMDb Helper 6.22.7. Item details now come from a background service that answers widgets faster, ratings show as each provider finishes, and new lists include Currently Watching, Your Next Movies, watched-on dates, episode groups and awards. Extrafanart cycles without repeats, and poster and fanart quality can be set separately.
+- Trakt, MDbList, TVDb and Gemini lists, sync and scrobbling now need their sync provider add-ons (script.module.tmdbhelper.sync.*). Select the provider in the TMDb Helper settings. The item database rebuilds once after the update.
+- Primez: trailers play with SmartTube, and the "Select player" and per-item "Choose default player" context menu items stay removed.
+- Primez: run at most 8 parallel lookups by default (setting value 0). Retry once when a server does not answer in 3 seconds, and show one connection error notification instead of one per waiting request. Do not ask TMDb again for 5 minutes about an item that TMDb reported missing, unless you refresh the item.
+- Primez: compact the databases only while Kodi is idle and only when about a twentieth of a file is free space, with temporary data on disk instead of in memory. Delete expired list cache entries in the background service instead of while a list loads. Start the library and sync checks 15 seconds after Kodi starts so the Home widgets load first.
+- Primez: the textless (no language) clearlogo picks logos without text. Discover widgets keep their list cache when the skin reloads widgets. The info dialog opens faster when TMDb Helper opens the dialog directly. The blur and colour script commands finish before the script ends. No error traceback when playback stops while it starts, and no log errors for log folders that do not exist.
+
+version 6.17.3.18
 - Use far less memory while compacting the databases, and compact them when about a twentieth of the file is free space instead of a fifth.
 - Retry once when a server does not answer in 3 seconds, so the first requests after the network reconnects do not show a connection error. Wait up to 15 seconds again for a slow response.
 - Notice a window change within 0.2 seconds while idle, so the Home widgets respond at once.

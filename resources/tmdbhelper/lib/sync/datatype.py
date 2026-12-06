@@ -10,7 +10,7 @@ def timerlock(func):
     def wrapper(self, *args, **kwargs):
         interval = 3
         propname = f'syncdecorators.timerlock.sync_data'
-        propname = f'{propname}.{self.item_type}.{self.method}'
+        propname = f'{propname}.{self.item_type}.{self.cache_method}'
         if get_timestamp(self.window.get_property(propname) or 0, set_int=True):
             return
         self.window.get_property(propname, set_timestamp(interval, set_int=True))
@@ -37,13 +37,18 @@ class DataType(SyncDataParentProperties):
     key_prefix = None
     expiry_time = DEFAULT_EXPIRY
 
-    def __init__(self, instance_syncdata, item_type):
+    def __init__(self, instance_syncdata, item_type, provider):
         self.instance_syncdata = instance_syncdata
         self._item_type = item_type
+        self.provider = provider
+
+    @property
+    def cache_method(self):
+        return f'{self.provider.provider_id}.{self.method}'
 
     @property
     def mutex_lockname(self):
-        return f'{self.cache._db_file}.{self.lock_name}.{self.item_type}.{self.method}.lockfile'
+        return f'{self.cache._db_file}.{self.lock_name}.{self.item_type}.{self.cache_method}.lockfile'
 
     @cached_property
     def item_type(self):
@@ -62,12 +67,12 @@ class DataType(SyncDataParentProperties):
         return self.get_last_activities()
 
     def get_last_activities(self):
-        return SyncLastActivities(self.instance_syncdata)
+        return SyncLastActivities(self.instance_syncdata, self.provider)
 
     def store_last_activity(self):
         self.cache.set_activity(
             self.item_type,
-            self.method,
+            self.cache_method,
             get_timestring_zulu_now(),
             set_timestamp(self.expiry_time, set_int=True)
         )
@@ -80,24 +85,24 @@ class DataType(SyncDataParentProperties):
     def last_activities_keys(self):
         return (self.last_activities_item_type, self.last_activities_key, )
 
-    def clear_columns(self, keys, connection=None):
-        self.cache.del_column_values(keys=keys, item_type=self.item_type, connection=connection)
-        self.clear_child_columns(keys, connection=connection)
+    def clear_columns(self, keys):
+        self.cache.del_column_values(keys=keys, item_type=self.item_type)
+        self.clear_child_columns(keys)
 
-    def clear_child_columns(self, keys, connection=None):
+    def clear_child_columns(self, keys):
         pass
 
-    @property
+    @cached_property
     def is_expired(self):
         return self.last_activities.is_expired(self.timestamp, keys=self.last_activities_keys)
 
-    @property
+    @cached_property
     def last_activity(self):
         return self.last_activities.get_last_activity(self.last_activities_keys)
 
-    @property
+    @cached_property
     def timestamp(self):
-        return self.cache.get_activity(self.item_type, self.method, set_timestamp(0, set_int=True))
+        return self.cache.get_activity(self.item_type, self.cache_method, set_timestamp(0, set_int=True))
 
     @property
     def sync_args(self):
@@ -124,59 +129,54 @@ class DataType(SyncDataParentProperties):
         item = self.get_syncitem(meta)
 
         self.dialog_progress_bg.update(40, message='Cleaning Data')
+        self.clear_columns(item.base_table_keys)
 
         # Successful sync without items returns an empty list
-        data = None
-        if meta:
-            self.dialog_progress_bg.update(60, message='Configuring Data')
-            data = item.data
-            self.dialog_progress_bg.update(80, message='Updating Data')
+        if not meta:
+            return True
 
-        # Clear and write in one transaction: readers never see cleared columns without the new values
-        try:
-            with self.cache.write_connection() as connection:
-                if connection is None:
-                    return False
-                self.clear_columns(item.base_table_keys, connection=connection)
-                if meta:
-                    self.cache.set_many_values(keys=item.table_keys, data=data, connection=connection)
-        except Exception:  # write_connection logged the error and rolled back the transaction
-            return False
+        self.dialog_progress_bg.update(60, message='Configuring Data')
+        data = item.data
+
+        self.dialog_progress_bg.update(80, message='Updating Data')
+        self.cache.set_many_values(keys=item.table_keys, data=data)
 
         return True
 
-    def sync(self, forced=False):
-        # Data that is current needs no lock, so the call does not wait for another sync to finish
-        if not forced and not self.is_expired:
-            return
-        self.sync_locked(forced=forced)
-
     @mutexlock
-    def sync_locked(self, forced=False):
-        if not forced and not self.is_expired:  # Another process can finish the sync while this one waits for the lock
-            return
+    def sync(self, forced=False):
+        if not forced and not self.is_expired:
+            return True
         if not self.sync_data():
-            return
+            return False
         self.store_last_activity()
+        return True
 
 
-class DataTypeEpisodes:
+class DataTypeEpisodesInShows:
+
+    tv_item_type = 'show'
 
     @cached_property
     def item_type(self):
         if self._item_type in ('show', 'season', 'episode'):
-            return 'show'
+            return self.tv_item_type
         if self._item_type == 'movie':
             return 'movie'
         raise ValueError(f'Invalid item_type {self._item_type} for {self.method}')
 
-    def clear_child_columns(self, keys, connection=None):
-        if self.item_type == 'show':
-            self.cache.del_column_values(keys=keys, item_type='season', connection=connection)
-            self.cache.del_column_values(keys=keys, item_type='episode', connection=connection)
+    def clear_child_columns(self, keys):
+        if self.item_type == self.tv_item_type:
+            self.cache.del_column_values(keys=keys, item_type='season')
+            self.cache.del_column_values(keys=keys, item_type='episode')
 
     @property
     def last_activities_item_type(self):
-        if self.item_type == 'show':
+        if self.item_type == self.tv_item_type:
             return 'episodes'
         return f'{self.item_type}s'
+
+
+class DataTypeShowsToEpisodes(DataTypeEpisodesInShows):
+
+    tv_item_type = 'episode'

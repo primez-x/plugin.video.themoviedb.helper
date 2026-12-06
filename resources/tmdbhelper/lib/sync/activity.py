@@ -1,6 +1,4 @@
 from jurialmunkey.ftools import cached_property
-from tmdbhelper.lib.addon.logger import kodi_log
-from tmdbhelper.lib.addon.plugin import get_setting
 from tmdbhelper.lib.files.futils import json_loads as data_loads
 from tmdbhelper.lib.files.futils import json_dumps as data_dumps
 from tmdbhelper.lib.addon.tmdate import set_timestamp, get_timestamp
@@ -9,29 +7,42 @@ from tmdbhelper.lib.files.locker import mutexlock
 from tmdbhelper.lib.sync.mixins import SyncDataParentProperties
 
 
-MDBLIST_SETTINGS = {
-    'sync_source_watchlist': {
-        'default': 'watchlisted_at'
-    },
-    'sync_source_collection': {
-        'default': 'collected_at'
-    },
-    'sync_source_playback': {
-        'default': 'paused_at',
-        'episodes': 'episode_paused_at'
-    },
-    'sync_source_upnext': {
-        'default': 'watched_at',
-        'shows': 'episode_watched_at',
-        'episodes': 'episode_watched_at'
-    },
-}
-
-
 class SyncLastActivities(SyncDataParentProperties):
+    def __init__(self, instance_syncdata, provider):
+        super().__init__(instance_syncdata)
+        self.provider = provider
+
+    @staticmethod
+    def get_property_name(provider_id):
+        return f'{LASTACTIVITIES_DATA}.{provider_id}'
+
+    @property
+    def json_property_name(self):
+        return self.get_property_name(self.provider.provider_id)
+
+    def clear(self):
+        self.clear_provider(self.window, self.provider.provider_id)
+
+    @classmethod
+    def clear_provider(cls, window, provider_id):
+        window.get_property(cls.get_property_name(provider_id), clear_property=True)
+
+    @staticmethod
+    def is_current_data(data):
+        return bool(data and get_timestamp(data.get('expiry') or 0))
+
+    @classmethod
+    def get_provider_marker(cls, window, provider_id):
+        """The provider's stored last activities while they are current, otherwise None.
+        Changes that need a new sync clear them, so an unchanged marker means synced data is fresh."""
+        marker = window.get_property(cls.get_property_name(provider_id))
+        if not cls.is_current_data(data_loads(marker)):
+            return
+        return marker
+
     @property
     def mutex_lockname(self):
-        return f'{self.cache._db_file}.sync_last_activities.lockfile'
+        return f'{self.cache._db_file}.sync_last_activities.{self.provider.provider_id}.lockfile'
 
     @cached_property
     def json(self):
@@ -54,52 +65,21 @@ class SyncLastActivities(SyncDataParentProperties):
 
     @mutexlock
     def get_json_data(self):
-        return self.json_prop or self.json_sync or {}
+        # Re-read the shared cache after waiting for another caller to refresh it.
+        return self.get_json_prop() or self.json_sync or {}
 
     def get_json_prop(self):
-        data = data_loads(self.window.get_property(LASTACTIVITIES_DATA))
-        if not data or not get_timestamp(data.get('expiry') or 0):
+        data = data_loads(self.window.get_property(self.json_property_name))
+        if not self.is_current_data(data):
             return
         return data
 
     def get_json_sync(self):
-        kodi_log('Sync: last_activities', 2)
-
-        try:
-            data = self.trakt_api.get_response_json('sync/last_activities') or {}
-        except AttributeError:
-            data = {}
-
-        mdblist_data = {}
-        if self.uses_mdblist_activities:  # Only MDbList sync sources read the MDbList activities
-            try:
-                mdblist_data = self.mdblist_api.get_response_json('sync/last_activities') or {}
-            except AttributeError:
-                mdblist_data = {}
-
-        if not data and not mdblist_data:
+        data = self.provider.get_last_activities()
+        if data is None:
             return
-
-        data = self.update_data_with_mdblist_activities(data, mdblist_data)
-
         data['expiry'] = set_timestamp(LASTACTIVITIES_EXPIRY)
-        self.window.get_property(LASTACTIVITIES_DATA, set_property=data_dumps(data))
-
-        return data
-
-    @property
-    def uses_mdblist_activities(self):
-        return any(get_setting(setting, 'str') == 'MDbList' for setting in MDBLIST_SETTINGS)
-
-    @staticmethod
-    def update_data_with_mdblist_activities(data, mdblist_data):
-        for setting, keys in MDBLIST_SETTINGS.items():
-            if get_setting(setting, 'str') != 'MDbList':
-                continue
-            for item_type in ('movies', 'shows', 'seasons', 'episodes'):
-                activity_key = keys.get('default')
-                activity_utc = mdblist_data.get(keys.get(item_type) or activity_key)
-                data.setdefault(item_type, {})[activity_key] = activity_utc
+        self.window.get_property(self.json_property_name, set_property=data_dumps(data))
         return data
 
     def is_expired(self, timestamp, keys=None):

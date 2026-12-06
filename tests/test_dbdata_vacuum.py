@@ -1,4 +1,4 @@
-"""VACUUM memory use and VACUUM gate of the item database helpers."""
+"""VACUUM memory use, VACUUM gate of the database helpers, and the idle gate of the maintenance VACUUM."""
 import importlib
 import os
 import sqlite3
@@ -54,7 +54,7 @@ class VacuumTest(unittest.TestCase):
 
     def test_connection_pragmas_do_not_keep_temporary_data_in_memory(self):
         # VACUUM builds the compacted copy in temporary storage: memory storage costs the size of the database in RAM
-        dbdata.DatabaseCore.set_pragmas(object(), self.connection)
+        dbdata.DatabaseCore.set_pragmas(types.SimpleNamespace(_db_mmap_size=0), self.connection)
         self.assertNotEqual(self.connection.execute('PRAGMA temp_store').fetchone()[0], TEMP_STORE_MEMORY)
 
     def test_vacuum_runs_with_temporary_data_in_file(self):
@@ -77,6 +77,42 @@ class VacuumTest(unittest.TestCase):
     def test_vacuum_gate_stays_closed_for_a_compact_database(self):
         self.connection.execute('VACUUM')
         self.assertFalse(dbdata.vacuum_if_fragmented(self.connection, 'test.db'))
+
+
+
+class Schedule:
+    """ Stand-in for the persistent VacuumSchedule """
+    def __init__(self, due):
+        self.due = due
+        self.set_calls = 0
+
+    @property
+    def is_due(self):
+        return self.due
+
+    def set_next(self):
+        self.set_calls += 1
+
+
+class VacuumGatingTest(unittest.TestCase):
+    def setUp(self):
+        from tmdbhelper.lib.script.method.maintenance import DatabaseMaintenance
+        kodistubs.reset()
+        self.idle_condition = DatabaseMaintenance.vacuum_idle_condition
+        self.maintenance = DatabaseMaintenance()
+        self.maintenance.vacuum_schedule = Schedule(due=True)
+
+    def test_vacuum_postponed_until_idle(self):
+        self.assertFalse(self.maintenance.is_vacuum_allowed)
+        self.maintenance.vacuum()
+        self.assertEqual(self.maintenance.vacuum_schedule.set_calls, 0)  # Not rescheduled so next cron poll checks again
+        kodistubs.CONDITIONS[self.idle_condition] = True
+        self.assertTrue(self.maintenance.is_vacuum_allowed)
+
+    def test_vacuum_still_waits_for_schedule(self):
+        kodistubs.CONDITIONS[self.idle_condition] = True
+        self.maintenance.vacuum_schedule.due = False
+        self.assertFalse(self.maintenance.is_vacuum_allowed)
 
 
 if __name__ == '__main__':

@@ -6,7 +6,6 @@ from tmdbhelper.lib.monitor.player import PlayerMonitor
 from tmdbhelper.lib.monitor.update import UpdateMonitor
 from tmdbhelper.lib.monitor.imgmon import ImagesMonitor
 from tmdbhelper.lib.monitor.poller import Poller, POLL_MIN_INCREMENT, POLL_MAX_INCREMENT
-from tmdbhelper.lib.monitor.common import reset_home_window
 from tmdbhelper.lib.addon.thread import SafeThread
 from threading import Lock
 
@@ -17,9 +16,14 @@ class ServiceMonitor(Poller):
         self.listitem = None
 
     def run(self):
-        reset_home_window()  # A restarted service does not use the Home window handles of the previous service
-        self.image_work_lock = Lock()  # Image thread and forced artwork updates share temp image files
-        self.container_lock = Lock()  # Changes to the monitor list container
+        """The poller thread holds its connection to the queries database for its lifetime."""
+        from tmdbhelper.lib.files.dbconnection import DatabaseHold
+        from tmdbhelper.lib.query.database.database import FindQueriesDatabase
+        with DatabaseHold(FindQueriesDatabase()):
+            self.run_monitors()
+
+    def run_monitors(self):
+        self.mutex_lock = Lock()
 
         self.update_monitor = UpdateMonitor()
         self.player_monitor = PlayerMonitor()
@@ -65,7 +69,7 @@ class ServiceMonitor(Poller):
         """
         self.listitem_funcs.reset_current_item()  # Reset current item so that it will retrigger lookup on return to previous window
         self.listitem_funcs.clear_properties()
-        self._on_idle_clear()
+        self._on_idle(POLL_MIN_INCREMENT)
 
     def _on_exit(self):
         try:

@@ -386,6 +386,12 @@ class MissingMetadataHTTPTest(unittest.TestCase):
             def try_cached_data(self, return_data=False):
                 return self.online_data
 
+            def get_data(self):
+                """ The lookup of the item details service: a forced refresh goes online, else cache then online """
+                if self.cache_refresh == 'force':
+                    return self.try_cached_data()
+                return self.get_cached_data() or self.try_cached_data(True)
+
         common = types.SimpleNamespace(tmdb_api=api)
         self.response()
         self.assertEqual(Item(common).get_data(), {})

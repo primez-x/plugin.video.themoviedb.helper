@@ -1,11 +1,13 @@
 from xbmcgui import ListItem as KodiListItem
 from jurialmunkey.ftools import cached_property
-from jurialmunkey.parser import try_int, merge_two_dicts, boolean
+from jurialmunkey.parser import try_int, boolean
 from infotagger.listitem import ListItemInfoTag
+from tmdbhelper.lib.items.database.details.merge import ItemDetailsMerger
 from tmdbhelper.lib.addon.consts import PARAM_WIDGETS_RELOAD, PARAM_WIDGETS_RELOAD_FORCED
 from tmdbhelper.lib.addon.plugin import ADDONPATH, PLUGINPATH, get_condvisibility, get_localized, encode_url, get_flatseasons_info_param, GlobalSettingsDict
 from tmdbhelper.lib.addon.tmdate import is_unaired_timestamp
 from jurialmunkey.window import get_property
+from urllib.parse import parse_qsl
 
 """ Lazyimports
 from tmdbhelper.lib.items.context import ContextMenu
@@ -79,10 +81,19 @@ class BuildURL:
         return {f'paths_{x}': i for x, i in enumerate(self.path_x) if i}
 
     @property
+    def safe_encoded_url(self):
+        path, _, query = self.path.partition('?')
+        params = dict(parse_qsl(query, keep_blank_values=True))
+        params.update(self.params)
+        return encode_url(path, **params)
+
+    @property
     def url(self):
         self.params.update(self.params_reload)
         self.params.update(self.params_widget)
         self.params.update(self.params_path_x)
+        if self.params and self.path.startswith(PLUGINPATH):
+            return self.safe_encoded_url
         return encode_url(self.path, **self.params)
 
 
@@ -97,7 +108,7 @@ class _ListItem(object):
     is_unaired = False
 
     context_additions = None
-    context_settings = None
+    context_menu_config = None  # A ContextMenuConfig shared by the list's items
     infoproperties_additions = {}
     format_unaired_labels = False
     label_format_unaired = '{}'
@@ -186,9 +197,17 @@ class _ListItem(object):
         self.infoproperties.update({'isPlayable': 'true'}) if self.is_resolvable else None
         return self.infoproperties
 
+    @cached_property
+    def action_discovery(self):
+        return self.get_action_discovery()
+
+    def get_action_discovery(self):
+        from tmdbhelper.lib.script.actions.discovery import ActionDiscovery
+        return ActionDiscovery()
+
     def finalise_context_menu(self):
         from tmdbhelper.lib.items.context import ContextMenu
-        self.context_menu += ContextMenu(self, settings=self.context_settings).get()
+        self.context_menu += ContextMenu(self, self.context_menu_config).get()
         self.context_menu += self.context_additions or []
         return self.context_menu
 
@@ -227,18 +246,16 @@ class _ListItem(object):
 
         if self.infoproperties.get('is_sortable'):
             self.params['parent_info'] = self.params['info']
-            self.params['info'] = 'mdblist_sortby' if self.infoproperties['is_sortable'] == 'mdblist' else 'trakt_sortby'  # Reroute sortable lists to display options in skinshortcuts
+            self.params['info'] = self.infoproperties.get('sortby_info') or 'sync_sortby'
 
         if self.params.get('info') == 'search' and not self.params.get('query'):
             self.params['reload'] = 'forced'  # Add param to empty search to ensure reloads
 
-    def finalise(self, context_settings=None, build_context_menu=True):
-        self.context_settings = context_settings
+    def finalise(self):
         self.finalise_params()
         self.finalise_infolabels()
         self.finalise_infoproperties()
-        if build_context_menu:
-            self.finalise_context_menu()
+        self.finalise_context_menu()
         self.finalise_art()
         self.finalise_label()
         return self
@@ -266,17 +283,18 @@ class _ListItem(object):
     def set_details(self, details=None, reverse=False, override=False, reverse_artwork=False):
         if not details:
             return
-        self.stream_details = merge_two_dicts(details.get('stream_details', {}), self.stream_details, reverse=reverse)
-        self.infolabels = merge_two_dicts(details.get('infolabels', {}), self.infolabels, reverse=reverse)
-        self.infoproperties = merge_two_dicts(details.get('infoproperties', {}), self.infoproperties, reverse=reverse)
-        self.art = merge_two_dicts(details.get('art', {}), self.art, reverse=bool(reverse or reverse_artwork))
-        self.unique_ids = merge_two_dicts(details.get('unique_ids', {}), self.unique_ids, reverse=reverse)
-        self.cast = self.cast or details.get('cast', [])
-        if not override:
-            return
-        self.label = details.get('label') or self.label
-        self.infolabels['title'] = details.get('infolabels', {}).get('title') or self.infolabels.get('title')
-        self.infolabels['tvshowtitle'] = details.get('infolabels', {}).get('tvshowtitle') or self.infolabels.get('tvshowtitle')
+        merger = ItemDetailsMerger(
+            self.get_merge_data(), details,
+            reverse=reverse, override=override, reverse_artwork=reverse_artwork)
+        self.set_merged_details(merger.merged)
+
+    def get_merge_data(self):
+        """The list item data that details are merged with."""
+        return {key: getattr(self, key) for key in ItemDetailsMerger.item_keys}
+
+    def set_merged_details(self, merged):
+        for key, value in merged.items():
+            setattr(self, key, value)
 
     @cached_property
     def url(self):
@@ -354,10 +372,7 @@ class _Image(_ListItem):
         self.is_folder = False
 
     def set_infotag(self, listitem):
-        listitem.setInfo('pictures', {
-            'title': self.label,
-            'picturepath': self.url,
-        })
+        listitem.getPictureInfoTag()  # Marks a picture item; get_listitem() already sets its label and path
         return listitem
 
 
@@ -427,7 +442,6 @@ class _Video(_ListItem):
         self.params['info'] = 'play'
         self.is_folder = False
         return self.params
-
 
 
 class _Movie(_Video):
@@ -520,10 +534,25 @@ class _Tvshow(_Video):
         self.params['info'] = global_setting['flatseasons_info_param']
         return self.params
 
+
 class _Season(_Tvshow):
 
     mediatype = 'season'
     trakt_type = 'season'
+
+    @property
+    def totalepisodes(self):
+        if self.infoproperties.get('specialseason'):
+            return super().totalepisodes
+        if global_setting['seasons_anticipated']:
+            return self.airedepisodes
+        return super().totalepisodes
+
+    @cached_property
+    def is_unaired(self):
+        if not self.infolabels.get('premiered'):
+            return not self.airedepisodes
+        return is_unaired_timestamp(self.infolabels.get('premiered'), True)
 
     def finalise_infoproperties(self):
         super(_Tvshow, self).finalise_infoproperties()  # Skip TV Show additions
@@ -562,17 +591,6 @@ class _Episode(_Video):
     tmdb_type = 'tv'
     ftv_type = 'tv'
     thumb_override = 0
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.label_format = self.init_label_format()
-
-    def init_label_format(self):
-        if boolean(self.infoproperties.pop('no_label_formatting', False)):
-            return '{label}'
-        if not self.episode or self.season is None:
-            return '{label}'
-        return '{season}x{episode:0>2}. {label}'
 
     @property
     def playcount(self):
@@ -619,7 +637,29 @@ class _Episode(_Video):
     def title(self):
         return self.infolabels.get('title') or self.label
 
+    @property
+    def label_season(self):
+        return self.infoproperties.get('group_season') or self.season
+
+    @property
+    def label_episode(self):
+        return self.infoproperties.get('group_episode') or self.episode
+
+    @cached_property
+    def label_format(self):
+        if not self.label_episode or self.label_season is None:
+            return '{label}'
+        return '{season}x{episode:0>2}. {label}'
+
     def finalise_label(self):
-        self.label = self.label_format.format(season=self.season, episode=self.episode, label=self.title)
+        self.label = self.label_format.format(season=self.label_season, episode=self.label_episode, label=self.title)
         self.label = super().finalise_label()
         return self.label
+
+        # if (self.parent_params.get('info') == 'library_nextaired'
+        #         and global_setting['nextaired_linklibrary']
+        #         and self.infoproperties.get('tvshow.dbid')):
+        #     self.path = f'videodb://tvshows/titles/{self.infoproperties["tvshow.dbid"]}/'
+        #     self.params = {}
+        #     self.is_folder = True
+        #     return

@@ -3,6 +3,7 @@ Primez: Minimal stand-ins for Kodi (xbmc*), script.module.jurialmunkey and the h
 tmdbhelper modules so focused unit tests can import monitor code without Kodi or network.
 Call install() before importing any tmdbhelper module.
 """
+import json
 import os
 import sys
 import time
@@ -310,12 +311,16 @@ def install(scratch_dir=None):
         get_setting=lambda key, mode=None: '' if mode == 'str' else 0,
         get_infolabel=get_infolabel, get_condvisibility=get_condvisibility,
         get_skindir=lambda: 'skin.test', get_localized=lambda i: str(i),
-        executebuiltin=lambda *args, **kwargs: None, ADDONDATA=addondata)
+        executebuiltin=lambda *args, **kwargs: None, ADDONDATA=addondata,
+        IMAGECACHE=f'{addondata}images/', ADDON=types.SimpleNamespace(getLocalizedString=str),
+        get_version=lambda: 'test')
     _module(
         'tmdbhelper.lib.addon.logger',
         kodi_log=lambda *args, **kwargs: None, kodi_traceback=lambda *args, **kwargs: None,
         kodi_try_except=_kodi_try_except, TimerFunc=_timer_func)
     _module('tmdbhelper.lib.addon.thread', SafeThread=threading.Thread)
     _module('tmdbhelper.lib.addon.tmdate', set_timestamp=_set_timestamp, get_timestamp=_get_timestamp)
-    _module('tmdbhelper.lib.files.futils', make_path=_make_path, validate_join=os.path.join)
+    _module(
+        'tmdbhelper.lib.files.futils', make_path=_make_path, validate_join=os.path.join,
+        json_loads=json.loads, json_dumps=json.dumps)
     _module('tmdbhelper.lib.monitor.itemdetails', MonitorItemDetails=MonitorItemDetailsStub)

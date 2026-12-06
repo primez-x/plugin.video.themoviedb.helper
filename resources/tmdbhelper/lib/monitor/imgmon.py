@@ -1,11 +1,15 @@
+from functools import partial
+from threading import RLock
 from tmdbhelper.lib.monitor.images import ImageManipulations
+from tmdbhelper.lib.monitor.imagecycle import ImageArtworkCycles
+from tmdbhelper.lib.monitor.imageworkers import ImageManipulationWorkers
+from tmdbhelper.lib.monitor.itemdetails import MonitorItemDetails
 from tmdbhelper.lib.monitor.poller import Poller, POLL_MIN_INCREMENT
 from tmdbhelper.lib.monitor.listitemgetter import ListItemInfoGetter
 from tmdbhelper.lib.addon.plugin import get_condvisibility
 from tmdbhelper.lib.addon.tmdate import set_timestamp, get_timestamp
 from tmdbhelper.lib.addon.logger import kodi_try_except
 from tmdbhelper.lib.addon.thread import SafeThread
-from tmdbhelper.lib.monitor.common import HomeWindowPropertySetter
 
 
 class RemoteArtwork:
@@ -29,7 +33,7 @@ class RemoteArtwork:
         self[item] = data
 
 
-class ImagesMonitor(SafeThread, ListItemInfoGetter, HomeWindowPropertySetter, ImageManipulations, Poller):
+class ImagesMonitor(SafeThread, ListItemInfoGetter, ImageManipulations, Poller):
     _cond_on_disabled = (
         "!Skin.HasSetting(TMDbHelper.Service) + "
         "!Skin.HasSetting(TMDbHelper.EnableCrop) + "
@@ -46,6 +50,9 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, HomeWindowPropertySetter, Im
         "!Skin.HasSetting(TMDbHelper.EnableColors)")
 
     _allow_list = ('crop', 'blur', 'desaturate', 'colors', )
+    _prewarm_allow_list = ('crop', 'blur', )
+    _prewarm_positions = (1, -1, 2, -2, 3, )  # Upcoming items prewarmed in order while sitting idle on the current item
+    _unpositioned_container_item = 'ListItem.'  # Container item infolabels that cannot be read at other positions
     _check_list = (
         'Art(fanart)', 'Art(poster)', 'Art(clearlogo)',
         'Art(tvshow.fanart)', 'Art(tvshow.poster)', 'Art(tvshow.clearlogo)',
@@ -58,22 +65,20 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, HomeWindowPropertySetter, Im
 
     _cond_current_window_images = "Skin.HasSetting(TMDbHelper.EnableCurrentWindowImages)"
 
-    _settle_ticks = 2  # Primez: Item must be unchanged for this many consecutive polls (~0.4s) before processing
-    _rotating_sources = ('Blur.SourceImage', 'Desaturate.SourceImage', 'Colors.SourceImage', )  # Primez: {x} rotation
-
     def __init__(self, parent):
         SafeThread.__init__(self)
+        self.artwork_cycles = ImageArtworkCycles()
         self.reset_current_item()
         self._next_refresh = 0
         self._this_refresh = 0
         self.exit = False
         self.update_monitor = parent.update_monitor
         self.remote_artwork = RemoteArtwork()
-        self._allow_on_scroll = False  # Primez: Dont update while scrolling (was True)
-        self._idle_refresh = False  # Primez
-        self._idle_count = 0  # Primez
+        self._allow_on_scroll = True  # Allow updating while scrolling
         self._parent = parent
         self.properties = set()
+        self.properties_lock = RLock()  # Image workers set properties from their own threads
+        self.image_workers = ImageManipulationWorkers()
 
     def reset_current_item(self):
         self.cur_item = 0
@@ -82,12 +87,26 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, HomeWindowPropertySetter, Im
         self.pre_window = 1
         self.cur_base_window = 0
         self.pre_base_window = 1
-        self._settle_key = None  # Primez
-        self._settle_count = 0  # Primez
+        self.reset_prewarm()
+
+    def reset_prewarm(self):
+        self.prewarm_positions = iter(self._prewarm_positions)
 
     @property
     def is_artwork_disabled(self):
         return get_condvisibility(self._cond_artwork_disabled)
+
+    @property
+    def is_prewarm_allowed(self):
+        if not self.image_workers.is_idle:
+            return False
+        if self.container_item == self._unpositioned_container_item:
+            return False
+        if self.is_on_scroll:
+            return False
+        if self.is_artwork_disabled:
+            return False
+        return True
 
     @property
     def is_service_disabled(self):
@@ -119,41 +138,16 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, HomeWindowPropertySetter, Im
         return False
     """
 
-    def is_settled(self):
-        """ Primez: Only process an item once it is unchanged for _settle_ticks consecutive polls """
-        settle_key = (self.get_cur_item(), self.get_cur_window())
-        if settle_key != self._settle_key:
-            self._settle_key = settle_key
-            self._settle_count = 0
-        elif self._settle_count < self._settle_ticks:
-            self._settle_count += 1
-        return self._settle_count >= self._settle_ticks
-
-    def is_current_item(self):
-        """ Primez: Re-read identifier from Kodi to check item is still current after slow work """
-        return self._item.get_identifier() == self.pre_item
-
-    @property
-    def is_idle_image_refresh(self):
-        """ Primez: Only redo images on idle refresh for rotating {x} sources or if an image was missing """
-        if any('{x}' in (self.get_property(i) or '') for i in self._rotating_sources):
-            return True
-        if self._idle_count > 1:  # Only retry missing images once in case Kodi was slow to load ListItem.Art()
-            return False
-        return not all(v for k, v in (self.cur_blurcrop_properties or {}).items() if k.endswith('image'))
-
     def is_next_refresh(self):
 
         # Check we can actually get something from underlying item
         if self.is_same_base_window(update=True) and not self.get_cur_info():
             return False
 
-        # Primez: Wait for item to settle before processing
-        if not self.is_settled():
-            return False
-
         # Check if the item has changed before retrieving details again
         if not self.is_same_item(update=True) or not self.is_same_window(update=True):
+            self.reset_prewarm()
+            self.artwork_cycles.reset()
             return True
 
         # Set refresh time if not set yet and still on same item
@@ -163,14 +157,13 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, HomeWindowPropertySetter, Im
 
         # Check refresh time and refresh if it has expired
         if not get_timestamp(self._next_refresh):
-            self._idle_refresh = True  # Primez
             return True
 
         return False
 
     @kodi_try_except('lib.monitor.imgmon.on_listitem')
     def on_listitem(self):
-        with self._parent.image_work_lock:
+        with self._parent.mutex_lock:
             self.update_artwork()
 
     def update_artwork(self, forced=False):
@@ -185,65 +178,87 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, HomeWindowPropertySetter, Im
             return
         """
 
-        if forced:  # Primez: Forced run processes current item so mark it as seen to avoid image thread redoing it
-            self.is_same_item(update=True)
-            self.is_same_window(update=True)
-        elif not self.is_next_refresh():
+        if not forced and not self.is_next_refresh():
+            self.prewarm_artwork()
             return
 
-        is_idle_refresh, self._idle_refresh = self._idle_refresh, False  # Primez
-        self._idle_count = self._idle_count + 1 if is_idle_refresh else 0  # Primez
         self._this_refresh = 0
         self._next_refresh = 0
+        self.artwork_cycles.advance()
 
-        # Primez: Images are set as each one is ready via blurcrop_properties so just check item is still current
-        if not is_idle_refresh or self.is_idle_image_refresh:
-            self.blurcrop_properties
-        if not self.is_current_item():
-            return
+        jobs = self.submit_image_manipulations()
 
         if not self.update_properties(self.baseitem_properties if not self.is_service_disabled else {}):
             return
 
-        return self.cur_blurcrop_properties
+        return self.get_image_manipulation_results(jobs) if forced else None
 
-    cur_blurcrop_properties = None
-
-    @property
-    def blurcrop_properties(self):
-        self.cur_blurcrop_properties = self.get_image_manipulations(
-            use_winprops=False,
+    def submit_image_manipulations(self):
+        """ Image workers generate images and set their properties without holding up the monitor """
+        if self.is_artwork_disabled:
+            self.image_workers.cancel()
+            return []
+        requests = self.get_image_manipulation_requests(
             built_artwork=self.remote_artwork.get(self.pre_item),
             allow_list=self._allow_list,
-            is_current=self.is_current_item,  # Primez
-            on_output=self.update_image_properties,  # Primez
-        ) if not self.is_artwork_disabled else {}
-        return self.cur_blurcrop_properties
+        )
+        set_properties = partial(self.set_properties, use_current_window=self.is_current_window_images)
+        return self.image_workers.submit(requests, set_properties)
 
-    def update_image_properties(self, infoproperties):
-        """ Primez: Set each image's properties as soon as it is ready """
-        return self.update_properties(infoproperties, use_current_window=self.is_current_window_images)
+    def get_cycled_artwork(self, key, get_slots, resolve):
+        """ Draw the next image of the cycle kept for the current item """
+        return self.artwork_cycles.get_artwork(key, get_slots, resolve)
+
+    def prewarm_artwork(self):
+        """ Generate images for the next upcoming item each cycle that the workers are idle """
+        if not self.is_prewarm_allowed:
+            return
+        position = next(self.prewarm_positions, None)
+        if position is None:
+            return
+        self.image_workers.prewarm(self.get_prewarm_requests(position))
+
+    def get_prewarm_requests(self, position):
+        requests = MonitorItemDetails(self, position=position).get_image_manipulation_requests(allow_list=self._prewarm_allow_list)
+        return {method: source for method, source in requests.items() if source}
+
+    @staticmethod
+    def get_image_manipulation_results(jobs):
+        """ Wait for jobs and return the properties of those applied """
+        for job in jobs:
+            job.done.wait()
+        return {
+            k: v
+            for job in jobs
+            if job.applied
+            for k, v in job.properties.items()
+        }
 
     def update_properties(self, infoproperties, use_current_window=False):
-        if not self.is_current_item():  # Primez: Fresh check as get_cur_item() returns stored identifier
+        if not self.is_same_item():
             return False
+        self.set_properties(infoproperties, use_current_window)
+        return True
+
+    def set_properties(self, infoproperties, use_current_window=False):
         for k, v in infoproperties.items():
             if use_current_window:
                 self.get_property(f'ListItem.{k}', set_property=v, clear_property=(v is None), use_current_window=True)
                 self.add_property(f'ListItem.Current.{k}', v)  # We only track properties set to Home, local properties are kept constant
             else:
                 self.add_property(f'ListItem.{k}', v)
-        return True
 
     def add_property(self, k, v):
         if v is None:
             return self.del_property(k)
-        self.get_property(k, set_property=v)
-        self.properties.add(k)
+        with self.properties_lock:
+            self.get_property(k, set_property=v)
+            self.properties.add(k)
 
     def del_property(self, k):
-        self.get_property(k, clear_property=True)
-        self.properties.discard(k)
+        with self.properties_lock:
+            self.get_property(k, clear_property=True)
+            self.properties.discard(k)
 
     def _on_listitem(self):
         self.on_listitem()
@@ -259,9 +274,12 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, HomeWindowPropertySetter, Im
         IF we've got properties to clear lets clear them and then jump back in the loop
         """
         self.reset_current_item()  # Reset current item so that it will retrigger lookup on return to previous window
-        for k in tuple(self.properties):
-            self.del_property(k)
-        self._on_idle_clear()
+        self.image_workers.cancel()  # Stop images already submitted from setting properties after clearing
+        with self.properties_lock:
+            for k in tuple(self.properties):
+                self.del_property(k)
+        self._on_idle(POLL_MIN_INCREMENT)
 
     def run(self):
         self.poller()
+        self.image_workers.cancel()

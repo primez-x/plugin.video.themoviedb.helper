@@ -1,25 +1,58 @@
 # Module: default
 # Author: jurialmunkey
 # License: GPL v.3 https://www.gnu.org/copyleft/gpl.html
+from jurialmunkey.ftools import cached_property
+
+
+MAINTENANCE_CACHE = 'Maintenance.db'
+
+
+class MaintenanceSchedule:
+    """ Persist when a maintenance task is next due so the schedule survives Kodi restarts """
+
+    cache_name = None
+    interval = None
+
+    def __init__(self, cache):
+        self.cache = cache
+
+    @property
+    def cache_days(self):
+        from jurialmunkey.scache import TIME_DAYS
+        return self.interval / TIME_DAYS
+
+    @property
+    def next_run(self):
+        return self.get_next_run()
+
+    def get_next_run(self):
+        return self.cache.get_cache(self.cache_name)
+
+    @property
+    def is_due(self):
+        return not self.next_run
+
+    def set_next(self):
+        from tmdbhelper.lib.addon.tmdate import set_timestamp
+        self.cache.set_cache(set_timestamp(self.interval, True), cache_name=self.cache_name, cache_days=self.cache_days)
+
+
+class VacuumSchedule(MaintenanceSchedule):
+    cache_name = 'DatabaseMaintenance.vacuum'
+    interval = 60 * 60 * 6
+
+
+class DeleteLegacySchedule(MaintenanceSchedule):
+    cache_name = 'DatabaseMaintenance.delete_legacy_folders'
+    interval = 60 * 60 * 24
+
+
+class ImageCleanupSchedule(MaintenanceSchedule):
+    cache_name = 'DatabaseMaintenance.prune_image_cache'
+    interval = 60 * 60 * 2
 
 
 class DatabaseMaintenance:
-
-    next_vacuum = 0
-    next_delete = 0
-    next_prune = 0
-
-    vacuum_interval = 60 * 60 * 6
-    delete_interval = 60 * 60 * 24
-    prune_interval = 60 * 60 * 24
-
-    # Primez: derivative image caches and expired cache rows otherwise grow
-    # without bound (blur_v3 alone reached 2.5 GB on a CoreELEC box).
-    img_cache_folders = ('blur_v3', 'crop_v2', 'desaturate_v2', 'colors_v2')
-    img_cache_max_age = 60 * 60 * 24 * 30  # delete derivatives unused for 30 days
-    expired_item_grace = 60 * 60 * 24 * 90  # delete items expired for over 90 days
-    prune_time_budget = 120  # seconds of work per daily run; leftovers wait a day
-    prune_batch_size = 500
 
     allow_during_video_playback = False
 
@@ -35,42 +68,41 @@ class DatabaseMaintenance:
         'database_v7'
     )
 
-    # Databases in the cache folder that are not SimpleCache databases
-    non_simplecache_databases = ('ItemDetails.db', 'ItemQueries.db')
-
     legacy_img_cache_folders = (
-        'blur', 'blur_v2',
-        'crop',
-        'desaturate',
-        'colors'
+        'blur', 'blur_v2', 'blur_v3',
+        'crop', 'crop_v2',
+        'desaturate', 'desaturate_v2',
+        'colors', 'colors_v2',
     )
 
-    def set_next_vacuum(self):
-        from tmdbhelper.lib.addon.tmdate import set_timestamp
-        self.next_vacuum = set_timestamp(self.vacuum_interval)
+    @cached_property
+    def maintenance_cache(self):
+        return self.get_maintenance_cache()
 
-    def set_next_delete(self):
-        from tmdbhelper.lib.addon.tmdate import set_timestamp
-        self.next_delete = set_timestamp(self.delete_interval)
+    def get_maintenance_cache(self):
+        from tmdbhelper.lib.files.bcache import BasicCache
+        return BasicCache(MAINTENANCE_CACHE)
 
-    def set_next_prune(self):
-        from tmdbhelper.lib.addon.tmdate import set_timestamp
-        self.next_prune = set_timestamp(self.prune_interval)
+    @cached_property
+    def vacuum_schedule(self):
+        return self.get_vacuum_schedule()
 
-    @property
-    def is_next_vacuum(self):
-        from tmdbhelper.lib.addon.tmdate import get_timestamp
-        return bool(not get_timestamp(self.next_vacuum))
+    def get_vacuum_schedule(self):
+        return VacuumSchedule(self.maintenance_cache)
 
-    @property
-    def is_next_delete(self):
-        from tmdbhelper.lib.addon.tmdate import get_timestamp
-        return bool(not get_timestamp(self.next_delete))
+    @cached_property
+    def delete_schedule(self):
+        return self.get_delete_schedule()
 
-    @property
-    def is_next_prune(self):
-        from tmdbhelper.lib.addon.tmdate import get_timestamp
-        return bool(not get_timestamp(self.next_prune))
+    def get_delete_schedule(self):
+        return DeleteLegacySchedule(self.maintenance_cache)
+
+    @cached_property
+    def image_cleanup_schedule(self):
+        return self.get_image_cleanup_schedule()
+
+    def get_image_cleanup_schedule(self):
+        return ImageCleanupSchedule(self.maintenance_cache)
 
     @property
     def is_blocked_by_playback(self):
@@ -81,7 +113,7 @@ class DatabaseMaintenance:
 
     @property
     def is_blocked_by_activity(self):
-        """ Primez: Block until user is idle. Next vacuum time is only set after running so blocked checks just postpone """
+        """ Primez: Block until user is idle. The schedule is only set after running so blocked checks just postpone """
         import xbmc
         return not xbmc.getCondVisibility(self.vacuum_idle_condition)
 
@@ -89,7 +121,7 @@ class DatabaseMaintenance:
     def is_vacuum_allowed(self):
         if self.is_blocked_by_playback:
             return False
-        if not self.is_next_vacuum:  # Primez: Check timestamp before idle condition
+        if not self.vacuum_schedule.is_due:  # Primez: Check the schedule before the idle condition
             return False
         return not self.is_blocked_by_activity
 
@@ -97,22 +129,13 @@ class DatabaseMaintenance:
     def is_delete_allowed(self):
         if self.is_blocked_by_playback:
             return False
-        return self.is_next_delete
+        return self.delete_schedule.is_due
 
     @property
-    def is_prune_allowed(self):
+    def is_image_cleanup_allowed(self):
         if self.is_blocked_by_playback:
             return False
-        return self.is_next_prune
-
-    @property
-    def legacy_usr_cache_folders(self):
-        from tmdbhelper.lib.addon.plugin import get_setting
-        image_location = get_setting('image_location', 'str')
-        return tuple((
-            f'{image_location}{f}'
-            for f in self.legacy_img_cache_folders
-        )) if image_location else tuple()
+        return self.image_cleanup_schedule.is_due
 
     @property
     def todays_date(self):
@@ -122,186 +145,95 @@ class DatabaseMaintenance:
     def vacuum(self, force=False):
         if not force and not self.is_vacuum_allowed:
             return
-        self.set_next_vacuum()
+        self.vacuum_schedule.set_next()
         from tmdbhelper.lib.addon.logger import TimerFunc
+        from tmdbhelper.lib.items.database.cleanup import ItemDetailsCleanup
         from tmdbhelper.lib.items.database.database import ItemDetailsDatabase
+        from tmdbhelper.lib.items.database.details.storedmetadata import DetailsStoredMetadata
         from tmdbhelper.lib.query.database.database import FindQueriesDatabase
         with TimerFunc('Vacuuming databases:', inline=True):
-            # VACUUM rewrites the whole file, so VACUUM only when enough pages are free to matter
-            ItemDetailsDatabase().vacuum_if_fragmented()
-            FindQueriesDatabase().vacuum_if_fragmented()
-            for db_file in self.simplecache_databases:
-                self.vacuum_simplecache_if_fragmented(db_file)
-
-    @property
-    def simplecache_folder(self):
-        from tmdbhelper.lib.files.scache import SimpleCache
-        from tmdbhelper.lib.files.dbdata import DATABASE_NAME
-        basefolder = f'{SimpleCache._basefolder}{DATABASE_NAME}'
-        return SimpleCache._fileutils.get_write_path(basefolder, join_addon_data=basefolder == DATABASE_NAME, make_dir=False)
+            item_details = ItemDetailsDatabase()
+            with item_details.session():
+                DetailsStoredMetadata(item_details).prune()
+                ItemDetailsCleanup(item_details).prune()
+                item_details.vacuum()
+            FindQueriesDatabase().vacuum()
+            self.purge_simplecache()
 
     @property
     def simplecache_databases(self):
+        """ Primez: Database files in the cache folder. delete_expired_rows() skips files that are not SimpleCache """
         import xbmcvfs
+        from tmdbhelper.lib.files.scache import SimpleCache
+        from tmdbhelper.lib.files.dbdata import DATABASE_NAME
         from tmdbhelper.lib.files.futils import validate_join
-        folder = self.simplecache_folder
+        basefolder = f'{SimpleCache._basefolder}{DATABASE_NAME}'
+        folder = SimpleCache._fileutils.get_write_path(basefolder, join_addon_data=basefolder == DATABASE_NAME, make_dir=False)
         if not xbmcvfs.exists(folder):  # Listing a missing folder logs a Kodi error
             return []
-        return [
-            validate_join(folder, filename)
-            for filename in sorted(xbmcvfs.listdir(folder)[1])
-            if filename.endswith('.db') and filename not in self.non_simplecache_databases
-        ]
+        return [validate_join(folder, filename) for filename in sorted(xbmcvfs.listdir(folder)[1]) if filename.endswith('.db')]
 
-    @staticmethod
-    def vacuum_simplecache_if_fragmented(db_file):
+    def purge_simplecache(self):
+        """
+        Primez: One DELETE per SimpleCache database replaces the per-row cleanup that the module runs in the foreground
+        (see SimpleCache.check_cleanup). VACUUM only fragmented files.
+        """
         import sqlite3
         from tmdbhelper.lib.addon.logger import kodi_log
         from tmdbhelper.lib.files.dbdata import vacuum_if_fragmented
-        try:
-            connection = sqlite3.connect(db_file, timeout=5.0, isolation_level=None)
-        except Exception as exc:
-            kodi_log(f'CACHE: VACUUM failed for {db_file}: {exc}', 1)
-            return
-        try:
-            vacuum_if_fragmented(connection, db_file)
-        except Exception as exc:
-            kodi_log(f'CACHE: VACUUM failed for {db_file}: {exc}', 1)
-        finally:
-            connection.close()
-
-    def delete_expired_simplecache(self):
-        """ Primez: one DELETE per SimpleCache database replaces the per-row cleanup that ran in the foreground """
-        from tmdbhelper.lib.addon.logger import kodi_log
         from tmdbhelper.lib.files.scache import delete_expired_rows
         for db_file in self.simplecache_databases:
             try:
                 deleted = delete_expired_rows(db_file)
+                if deleted is None:
+                    continue
+                kodi_log(f'CACHE: Expired row purge deleted {deleted} rows from {db_file}', 1) if deleted else None
+                connection = sqlite3.connect(db_file, timeout=5.0, isolation_level=None)
+                try:
+                    vacuum_if_fragmented(connection, db_file)
+                finally:
+                    connection.close()
             except Exception as exc:
                 kodi_log(f'CACHE: Expired row purge failed for {db_file}: {exc}', 1)
-                continue
-            kodi_log(f'CACHE: Expired row purge deleted {deleted} rows from {db_file}', 1) if deleted else None
 
     def delete_legacy_folders(self, force=False):
         """ Once-off routine to delete old unused database versions to avoid wasting disk space """
         if not force and not self.is_delete_allowed:
             return
-        self.set_next_delete()
+        self.delete_schedule.set_next()
         from tmdbhelper.lib.files.futils import delete_folder
         for f in self.legacy_databases_folders:
             delete_folder(f, force=True, check_exists=True, join_addon_data=True)
         for f in self.legacy_img_cache_folders:
             delete_folder(f, force=True, check_exists=True, join_addon_data=True)
-        for f in self.legacy_usr_cache_folders:
-            delete_folder(f, force=True, check_exists=True, join_addon_data=False)
 
-    @property
-    def img_cache_base(self):
-        from tmdbhelper.lib.addon.plugin import get_setting, ADDONDATA
-        return get_setting('image_location', 'str') or ADDONDATA
-
-    def prune_image_caches(self, force=False):
-        """ Primez: delete derivative images untouched for img_cache_max_age.
-        Cache hits refresh mtime (see images._touch_file), so anything older
-        has not been displayed in that long and regenerates on demand. """
-        if not force and not self.is_prune_allowed:
+    def prune_image_cache(self):
+        if not self.is_image_cleanup_allowed:
             return
-        import time
-        import xbmcvfs
-        from tmdbhelper.lib.addon.logger import kodi_log
-        from tmdbhelper.lib.addon.tmdate import set_timestamp
-        cutoff = set_timestamp(0, set_int=True) - self.img_cache_max_age
-        deadline = time.monotonic() + self.prune_time_budget
-        deleted = 0
-        for folder in self.img_cache_folders:
-            path = f'{self.img_cache_base}{folder}/'
-            if not xbmcvfs.exists(path):  # Listing a missing folder logs a Kodi error
-                continue
-            for filename in xbmcvfs.listdir(path)[1]:
-                if time.monotonic() > deadline or self.is_blocked_by_playback:
-                    kodi_log(f'Image cache prune paused after {deleted} files', 1)
-                    return
-                filepath = f'{path}{filename}'
-                try:
-                    if xbmcvfs.Stat(filepath).st_mtime() < cutoff:
-                        deleted += bool(xbmcvfs.delete(filepath))
-                except Exception as exc:
-                    kodi_log(f'Image cache prune failed for {filepath}: {exc}', 1)
-        kodi_log(f'Image cache prune deleted {deleted} files', 1) if deleted else None
-
-    def prune_caches(self, force=False):
-        if not force and not self.is_prune_allowed:
-            return
-        self.set_next_prune()
-        self.prune_image_caches(force=True)
-        self.delete_expired_items(force=True)
-        self.delete_expired_simplecache()
-
-    def delete_expired_items(self, force=False):
-        """ Primez: expired ItemDetails rows are invisible to every read
-        (all conditions require expiry >= now) but were never deleted, so
-        the database only grew. Delete baseitems expired for over
-        expired_item_grace in batches; foreign keys cascade to child
-        tables. Items with user-chosen art are kept. Also drop stale
-        FindQueries expiry markers and expired identifier matches. """
-        if not force and not self.is_prune_allowed:
-            return
-        import time
-        from tmdbhelper.lib.addon.logger import kodi_log
-        from tmdbhelper.lib.addon.tmdate import set_timestamp
-        from tmdbhelper.lib.items.database.database import ItemDetailsDatabase
-        from tmdbhelper.lib.query.database.database import FindQueriesDatabase
-        now = set_timestamp(0, set_int=True)
-        cutoff = now - self.expired_item_grace
-        deadline = time.monotonic() + self.prune_time_budget
-        database = ItemDetailsDatabase()
-        deleted = 0
-        while time.monotonic() < deadline and not self.is_blocked_by_playback:
-            cursor = database.execute_sql(
-                'SELECT id FROM baseitem WHERE expiry > 0 AND expiry < ? '
-                'AND id NOT IN (SELECT parent_id FROM user_art) LIMIT ?',
-                data=(cutoff, self.prune_batch_size), read_only=True)
-            item_ids = [row[0] for row in cursor.fetchall()] if cursor else []
-            database.close_cursor(cursor, close_connection=True)
-            if not item_ids:
-                break
-            database.execute_sql_and_close(
-                f'DELETE FROM baseitem WHERE id IN ({",".join("?" * len(item_ids))})',
-                data=tuple(item_ids))
-            deleted += len(item_ids)
-            if len(item_ids) < self.prune_batch_size:
-                break
-        queries = FindQueriesDatabase()
-        queries.execute_sql_and_close(
-            'DELETE FROM identifier WHERE id IN '
-            '(SELECT substr(id, 12) FROM expiry WHERE id LIKE ? AND expiry < ?)',
-            data=('identifier.%', now))
-        queries.execute_sql_and_close(
-            'DELETE FROM expiry WHERE expiry < ?', data=(cutoff, ))
-        kodi_log(f'Expired item purge deleted {deleted} items', 1) if deleted else None
+        self.image_cleanup_schedule.set_next()
+        from tmdbhelper.lib.files.imagecache import ImageCacheMaintenance
+        ImageCacheMaintenance().prune()
 
     @staticmethod
     def recache_kodidb(notification=True, confirmation=False):
-        from tmdbhelper.lib.addon.plugin import ADDONPATH, get_setting
+        from tmdbhelper.lib.addon.plugin import ADDONPATH
         from tmdbhelper.lib.api.kodi.rpc import KodiLibrary
         from tmdbhelper.lib.addon.logger import TimerFunc
         from xbmcgui import Dialog
 
-        if get_setting('use_kodi_local_db', 'int') or get_setting('default_player_kodi', 'int'):
-            with TimerFunc('KodiLibrary sync took', inline=True):
-                KodiLibrary('movie', cache_refresh=True).database
-                KodiLibrary('tvshow', cache_refresh=True).database
-            data = 'Kodi Library cache refreshed'
-        else:
-            data = 'Kodi Library lookup is disabled'
+        with TimerFunc('KodiLibrary sync took', inline=True):
+            KodiLibrary('movie', cache_refresh=True)
+            KodiLibrary('tvshow', cache_refresh=True)
 
         if notification:
             head = 'TMDbHelper'
+            data = 'Kodi Library cached to memory'
             icon = f'{ADDONPATH}/icon.png'
             Dialog().notification(head, data, icon=icon)
 
         if confirmation:
             head = 'TMDbHelper'
+            data = 'Kodi Library cached to memory'
             Dialog().ok(head, data)
 
 

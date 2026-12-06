@@ -1,9 +1,9 @@
-from functools import lru_cache
 from jurialmunkey.ftools import cached_property
 from tmdbhelper.lib.items.database.mappings import ItemMapperMethods
 from tmdbhelper.lib.items.database.itemmeta_factories.concrete_classes.baseclass import BaseItem
 from tmdbhelper.lib.items.database.itemmeta_factories.concrete_classes.baseroutes import MediaItemInfoLabelItemRoutes
 from tmdbhelper.lib.addon.plugin import get_setting
+from tmdbhelper.lib.addon.tmdate import convert_timestamp, format_date_obj
 
 
 class MediaItemArtworkRoutes:
@@ -55,19 +55,19 @@ class MediaItemArtworkRoutes:
             'art_api': 'ftv',
         },
         'art_poster': {
-            'affixes': (None, 'language', 'english', 'null'),
+            'affixes': (None, 'country', 'language', 'english', 'null'),
             'outputs': 'poster',
             'parents': (None, 'tvshow', 'season'),
             'art_api': 'tmdb',
         },
         'art_landscape': {
-            'affixes': (None, 'language', 'english'),
+            'affixes': (None, 'country', 'language', 'english'),
             'outputs': 'landscape',
             'parents': (None, 'tvshow', 'season'),
             'art_api': 'tmdb',
         },
         'art_clearlogo': {
-            'affixes': (None, 'language', 'english', 'null'),
+            'affixes': (None, 'country', 'language', 'english', 'null'),
             'outputs': 'clearlogo',
             'parents': (None, 'tvshow', 'season'),
             'art_api': 'tmdb',
@@ -93,7 +93,7 @@ class MediaItemArtworkRoutes:
         'art_extrafanart': {
             'affixes': (None, ),
             'outputs': 'fanart',
-            'parents': (None, ),
+            'parents': (None, 'tvshow'),
             'art_api': 'tmdb',
         },
         'user_art_poster': {
@@ -167,6 +167,9 @@ class MediaItemArtworkRoutes:
                 for route in self.routes.keys())
             if i]
 
+    def get_art_list_country(self, allow_ftv=False, allow_tmdb=False):
+        return self.get_art_list('country', allow_ftv=allow_ftv, allow_tmdb=allow_tmdb)
+
     def get_art_list_language(self, allow_ftv=False, allow_tmdb=False):
         return self.get_art_list('language', allow_ftv=allow_ftv, allow_tmdb=allow_tmdb)
 
@@ -184,6 +187,16 @@ class MediaItemArtworkRoutes:
 
     def get_art_list_ftv_preferred(self, affix=None):
         return self.get_art_list(affix, allow_ftv=True) + self.get_art_list(affix, allow_tmdb=True)
+
+    def get_art_list_country_preferred(self, allow_ftv=False):
+        return self.get_art_list_extra(allow_ftv=allow_ftv, allow_tmdb=True) \
+            + self.get_art_list_country(allow_tmdb=True) \
+            + self.get_art_list_english(allow_tmdb=True) \
+            + self.get_art_list_english(allow_ftv=allow_ftv) \
+            + self.get_art_list_language(allow_tmdb=True) \
+            + self.get_art_list_language(allow_ftv=allow_ftv) \
+            + self.get_art_list_null(allow_tmdb=True) \
+            + self.get_art_list_null(allow_ftv=allow_ftv)
 
     def get_art_list_tmdb_language(self):
         return self.get_art_list_extra(allow_ftv=True, allow_tmdb=True) \
@@ -203,14 +216,19 @@ class MediaItemArtworkRoutes:
             + self.get_art_list_null(allow_ftv=True) \
             + self.get_art_list_null(allow_tmdb=True)
 
-    def get_base_configured_routes(self, fanarttv_lookup, language_lookup, fanarttv_prefer):
-        if not fanarttv_lookup:
+    @property
+    def base_configured_routes(self):
+        if not get_setting('fanarttv_lookup'):
+            if get_setting('regional_prefer'):
+                return self.get_art_list_country_preferred()
             return self.get_art_list(allow_tmdb=True)
-        if not language_lookup:
-            if fanarttv_prefer:
+        if not get_setting('language_lookup'):
+            if get_setting('fanarttv_prefer'):
                 return self.get_art_list_ftv_preferred()
             return self.get_art_list_tmdb_preferred()
-        if not fanarttv_prefer:
+        if not get_setting('fanarttv_prefer'):
+            if get_setting('regional_prefer'):  # Fanart TV does not have country so dont apply it when fanarttv is preferred
+                return self.get_art_list_country_preferred(allow_ftv=True)
             return self.get_art_list_tmdb_language()
         return self.get_art_list_ftv_language()
 
@@ -220,20 +238,7 @@ class MediaItemArtworkRoutes:
 
     @property
     def configured_routes(self):
-        return get_configured_art_routes(
-            self.parent_type,
-            get_setting('fanarttv_lookup'),
-            get_setting('language_lookup'),
-            get_setting('fanarttv_prefer'))
-
-
-@lru_cache(maxsize=None)
-def get_configured_art_routes(parent_type, fanarttv_lookup, language_lookup, fanarttv_prefer):
-    """ Build the artwork route order once for each parent type and settings combination """
-    routes = MediaItemArtworkRoutes(parent_type)
-    return tuple(
-        routes.user_configured_routes
-        + routes.get_base_configured_routes(fanarttv_lookup, language_lookup, fanarttv_prefer))
+        return self.user_configured_routes + self.base_configured_routes
 
 
 class MediaItem(BaseItem):
@@ -390,7 +395,7 @@ class MediaItem(BaseItem):
         if not duration:
             return infoproperties
 
-        progress = self.get_instance_cached_data_value(self.return_basemeta_db('playprogress'), 'playback_progress')
+        progress = self.get_instance_cached_data_value(self.return_basemeta_db('item_sync_state'), 'playback_progress')
         if not progress or progress < 4 or progress > 96:
             progress = 0
 
@@ -401,24 +406,32 @@ class MediaItem(BaseItem):
     def get_infoproperties_lastplayed(self, infoproperties):
         func_get = self.get_instance_cached_data_value
         func_dbc = self.return_basemeta_db
-        lastplayed_timestamp = func_get(func_dbc('lastplayed'), 'lastplayed')
+        lastplayed_timestamp = func_get(func_dbc('item_sync_state'), 'lastplayed')
         if not lastplayed_timestamp:
             return infoproperties
-        infoproperties.update(ItemMapperMethods.get_custom_date(
-            lastplayed_timestamp, name='lastplayed'
-        ))
+        infoproperties.update(
+            ItemMapperMethods.get_custom_date(
+                lastplayed_timestamp,
+                name='lastplayed',
+                utc_convert=True,
+            ),
+        )
         return infoproperties
+
+    @staticmethod
+    def get_collected_date(timestamp):
+        return format_date_obj(convert_timestamp(timestamp, utc_convert=True), '%Y-%m-%d')
 
     def get_infoproperties_ranks(self, infoproperties):
         func_get = self.get_instance_cached_data_value
         func_dbc = self.return_basemeta_db
 
-        for database, column, name, func in (
-            ('favorites_rank', 'favorites_rank', 'favorites_rank', None),
-            ('watchlist_rank', 'watchlist_rank', 'watchlist_rank', None),
-            ('collected_date', 'collection_last_collected_at', 'collected_date', lambda i: i[:10]),
+        for column, name, func in (
+            ('favorites_rank', 'favorites_rank', None),
+            ('watchlist_rank', 'watchlist_rank', None),
+            ('collection_last_collected_at', 'collected_date', self.get_collected_date),
         ):
-            rank = func_get(func_dbc(database), column)
+            rank = func_get(func_dbc('item_sync_state'), column)
             if not rank:
                 continue
             infoproperties[name] = func(rank) if func else rank
@@ -466,8 +479,10 @@ class MediaItem(BaseItem):
         return infoproperties
 
     def get_unique_ids(self, unique_ids, subtype=None):
-        for i in (self.return_basemeta_db('unique_id', subtype).cached_data or ()):
-            unique_ids[self.get_subtype_key(i['key'], subtype)] = i['value']
+        unique_ids.update({
+            self.get_subtype_key(i['key'], subtype): i['value']
+            for i in self.return_basemeta_db('unique_id', subtype).cached_data or ()
+            if i['value'] not in (None, '', 'None')})
         unique_ids[self.get_subtype_key('tmdb', subtype)] = self.parent_db_cache.tmdb_id
         return unique_ids
 

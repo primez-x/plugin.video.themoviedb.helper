@@ -18,19 +18,36 @@ class CronJobMonitor(SafeThread):
 
     def _on_startup(self):
         self._do_recache_kodidb()
-        self._do_trakt_authorization()
+        self._do_collection_update()
+        self._do_sync_stats_update()
+        self._do_sync_actions_update()
 
     def _on_poll(self):
         self._do_database_maintenance()
-        self._do_prune_caches()
         self._do_delete_old_databases()
         self._do_library_update_check()
         self._do_delete_old_log_files()
+        self._do_collection_update()
+        self._do_sync_stats_update()
+        self._do_sync_actions_update()
 
-    @cached_property
-    def trakt_api(self):
-        from tmdbhelper.lib.api.trakt.api import TraktAPI
-        return TraktAPI()
+    def _do_sync_stats_update(self):
+        from tmdbhelper.lib.sync.stats import SyncStats
+        SyncStats().update()
+
+    def _do_sync_actions_update(self):
+        from tmdbhelper.lib.script.actions.availability import SyncActionsAvailabilityRefresh
+        SyncActionsAvailabilityRefresh().refresh()
+
+    def _do_collection_update(self):
+        from tmdbhelper.lib.collections.kodi import update_collection_index
+        thread = getattr(self, 'collection_thread', None)
+        if thread is not None and thread.is_alive():
+            return
+        self.collection_thread = SafeThread(
+            target=update_collection_index,
+            kwargs={'abort': lambda: self.exit or self.update_monitor.abortRequested()})
+        self.collection_thread.start()
 
     @cached_property
     def database_maintenance(self):
@@ -39,9 +56,7 @@ class CronJobMonitor(SafeThread):
 
     def _do_database_maintenance(self):
         self.database_maintenance.vacuum()
-
-    def _do_prune_caches(self):
-        self.database_maintenance.prune_caches()
+        self.database_maintenance.prune_image_cache()
 
     def _do_delete_old_databases(self):
         self.database_maintenance.delete_legacy_folders()
@@ -54,7 +69,7 @@ class CronJobMonitor(SafeThread):
         from tmdbhelper.lib.files.futils import get_files_in_folder, get_write_path, delete_file
         from tmdbhelper.lib.addon.tmdate import get_todays_date
         path = get_write_path(folder, make_dir=False)
-        if not xbmcvfs.exists(path):  # Listing a missing folder logs a Kodi error
+        if not xbmcvfs.exists(path):  # Primez: Listing a missing folder logs a Kodi error
             return
         date = get_todays_date(str_fmt="%Y-%m-%d", days=days)
         for file in get_files_in_folder(path, regex=regex):
@@ -67,17 +82,9 @@ class CronJobMonitor(SafeThread):
             ('log_tagger', r".*\.json$"),
             ('log_library', r".*\.json$"),
             ('timer_report', r".*\.txt$"),
+            ('timer_report/item_details', r".*\.txt$"),
         ):
             self._do_delete_old_log_files_in_folder(folder, regex)
-
-    def _do_trakt_authorization(self):
-        from jurialmunkey.window import get_property
-        self.trakt_api.authorize()
-        self.update_monitor.waitForAbort(1)
-        if not get_property('TraktIsAuth', is_type=float):
-            return
-        from tmdbhelper.lib.script.method.trakt import get_stats
-        get_stats()
 
     def _do_library_update(self):
         from tmdbhelper.lib.addon.plugin import executebuiltin
@@ -105,13 +112,11 @@ class CronJobMonitor(SafeThread):
             self._do_library_update()
 
     def run(self):
-        # Let boot-time Home widgets load before the startup work competes for the CPU and database
+        # Primez: Let boot-time Home widgets load before the startup work competes for the CPU and database
         if self.update_monitor.waitForAbort(CRONJOB_STARTUP_DELAY) or self.exit:
             return
 
         self._on_startup()
 
-        while not self.update_monitor.abortRequested() and not self.exit:
-            if self.update_monitor.waitForAbort(self._poll_time) or self.exit:
-                break
+        while not self.update_monitor.waitForAbort(self._poll_time) and not self.exit:
             self._on_poll()

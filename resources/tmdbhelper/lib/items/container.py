@@ -14,8 +14,10 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
     container_update = ''  # Add path to call Containr.Update({}) at end of directory
     container_refresh = False  # True call Container.Refresh at end of directory
     sort_by_dbid = False
-    kodi_db = None
+    kodi_details = False  # Permit Kodi library details; the item detail service applies the user's setting
+    sync_details = True  # Permit synced play data; the item detail service applies the user's setting
     thumb_override = 0
+    tmdb_id_lookup_params = ('imdb_id', 'tvdb_id', 'query', 'use_multisearch')  # Inputs that can resolve a tmdb_id
 
     def __init__(self, handle, paramstring, **kwargs):
         # plugin:// params configuration
@@ -26,11 +28,23 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
 
     @cached_property
     def log_timers(self):
-        return get_setting('timer_reports')
+        return get_setting('timer_reports', 'int') > 0
 
     @cached_property
     def timer_lists(self):
         return {}
+
+    @cached_property
+    def timer_report_time(self):
+        return self.get_timer_report_time()
+
+    def get_timer_report_time(self):
+        from tmdbhelper.lib.addon.tmdate import get_current_date_time
+        return get_current_date_time('%H:%M')
+
+    @property
+    def timer_report_name(self):
+        return f'[{self.timer_report_time}] {self.paramstring}'
 
     @cached_property
     def sort_methods(self):
@@ -56,6 +70,11 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
         return boolean(self.params.get('widget', False))
 
     @cached_property
+    def is_plugin_widget(self):
+        # Internal callers, such as the recommendations window, build lists without a plugin handle.
+        return self.is_widget and self.handle != -1
+
+    @cached_property
     def is_cacheonly(self):
         return boolean(self.params.get('cacheonly', self.default_cacheonly))
 
@@ -68,6 +87,10 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
         if self.params.get('info') == 'details':
             return True
         return boolean(self.params.get('detailed', False))
+
+    @cached_property
+    def is_ratings(self):
+        return boolean(self.params.get('ratings', False))
 
     @cached_property
     def is_translated(self):
@@ -84,23 +107,9 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
         return get_setting('contextmenu_make_node') if not self.is_widget else False
 
     @cached_property
-    def context_settings(self):
-        if self.is_widget:
-            return {}
-        from tmdbhelper.lib.items.context import CONTEXT_MENU_ITEMS
-        return {item['setting']: get_setting(item['setting']) for item in CONTEXT_MENU_ITEMS.values()}
-
-    @cached_property
-    def is_excluded(self):
-        from tmdbhelper.lib.items.filters import is_excluded
-        return is_excluded
-
-    @cached_property
-    def trakt_playdata(self):
-        from tmdbhelper.lib.items.trakt import TraktPlayData
-        return TraktPlayData(
-            watchedindicators=get_setting('trakt_watchedindicators'),
-            pauseplayprogress=get_setting('trakt_watchedindicators'))
+    def sync_playdata(self):
+        from tmdbhelper.lib.items.sync import SyncPlayData
+        return SyncPlayData()
 
     @cached_property
     def pagination(self):
@@ -111,17 +120,8 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
         return True
 
     @cached_property
-    def kodi_db_preferred(self):
-        if get_setting('use_kodi_local_db', 'int') == 2:
-            return True  # Overwrite TMDb data with Kodi DB data
-        return False  # Compliment missing TMDb data with Kodi Db data
-
-    def get_kodi_database(self, tmdb_type):
-        if get_setting('use_kodi_local_db', 'int') == 0:
-            return
-        with TimerList(self.timer_lists, 'get_kodi', log_threshold=0.001, logging=self.log_timers):
-            from tmdbhelper.lib.items.kodi import KodiDb
-            return KodiDb(tmdb_type)
+    def is_labelformatting(self):
+        return boolean(self.params.get('labelformatting', True))
 
     @cached_property
     def format_unaired_labels(self):
@@ -135,49 +135,47 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
     def only_unaired(self):
         return boolean(self.parent_params.get('only_unaired'))
 
-    @property
-    def infoproperties_additions(self):
-        """ Container properties for each item. Each item gets a new dict: the ListItem class default is shared """
-        return {'widget': self.plugin_category, **self.property_params}
+    @cached_property
+    def item_finaliser(self):
+        from tmdbhelper.lib.items.finaliser import ItemFinaliser
+        return ItemFinaliser
+
+    @cached_property
+    def list_finaliser(self):
+        from tmdbhelper.lib.items.finaliser import ListFinaliser
+        return ListFinaliser
+
+    @cached_property
+    def action_discovery(self):
+        with TimerList(self.timer_lists, '--disc', log_threshold=0, logging=self.log_timers):
+            return self.get_action_discovery()
+
+    def get_action_discovery(self):
+        from tmdbhelper.lib.script.actions.discovery import ActionDiscovery
+        return ActionDiscovery(self.sync_playdata.syncdata)
+
+    @cached_property
+    def context_menu_config(self):
+        with TimerList(self.timer_lists, '--menu', log_threshold=0, logging=self.log_timers):
+            return self.get_context_menu_config()
+
+    def get_context_menu_config(self):
+        from tmdbhelper.lib.items.context import ContextMenuConfig
+        config = ContextMenuConfig(self)
+        config.items  # Read the settings once for the whole list
+        return config
+
+    def get_item_finaliser(self, li):
+        # Items use action discovery only through the shared context menu config.
+        li.context_menu_config = self.context_menu_config
+        return self.item_finaliser(self, li)
 
     def make_item(self, li):
-        if not li:
-            return
-
-        def finalise_next_page():
-            li.params['cacheonly'] = self.is_cacheonly
-            li.params['plugin_category'] = self.plugin_category  # Carry the plugin category to next page in plugin:// path
-            li.infoproperties_additions = self.infoproperties_additions
-            return li.finalise(context_settings=self.context_settings, build_context_menu=not self.is_widget)
-
-        def finalise_mediaitem():
-            # Check if unaired and either apply special formatting or hide item depending on user settings
-            li.format_unaired_labels = bool(self.format_unaired_labels and not li.infoproperties.get('specialseason'))
-            if li.format_unaired_labels and self.hide_unaired and li.is_unaired:
-                return
-            if li.format_unaired_labels and self.only_unaired and not li.is_unaired:
-                return
-
-            # Add details from Kodi library
-            try:
-                li.set_details(details=self.kodi_db.get_kodi_details(li), reverse=self.kodi_db_preferred)
-            except AttributeError:
-                pass
-
-            # Filter out items that are excluded (done after adding Kodi details so can filter against them)
-            if self.is_excluded(li, is_listitem=True, **self.filters):
-                return
-
-            li.context_additions = self.context_additions
-            li.thumb_override = self.thumb_override
-            li.infoproperties_additions = self.infoproperties_additions
-
-            return li.finalise(context_settings=self.context_settings, build_context_menu=not self.is_widget)
-
-        return finalise_next_page() if li.next_page else finalise_mediaitem()
+        ci = self.get_item_finaliser(li)
+        return ci.item if ci else None
 
     def make_items(self, items):
-        make_items = [self.make_item(i) for i in items if i]
+        make_items = self.list_finaliser(self, items).items
         make_items = self.sort_items_by_dbid(make_items) if self.sort_by_dbid else make_items
         return make_items
 
@@ -191,11 +189,11 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
         return items
 
     def build_items(self, items):
-        """ Fetch details, then finalise rows in directory order. """
+        """ Build items in threads """
 
         items = self.build_detailed_items(items)
 
-        # Keep finalisation serial to preserve directory order.
+        # Finalise listitems in parallel threads
         with TimerList(self.timer_lists, '--make', log_threshold=0.001, logging=self.log_timers):
             items = self.make_items(items)
 
@@ -227,13 +225,6 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
             self.container_content = 'seasons'
         elif lengths.index(max(lengths)) == 4:
             self.container_content = 'episodes'
-
-        if lengths[0] and (lengths[1] or lengths[3] or lengths[4]):
-            self.kodi_db = self.get_kodi_database('both')
-        elif lengths[0]:
-            self.kodi_db = self.get_kodi_database('movie')
-        elif (lengths[1] or lengths[3] or lengths[4]):
-            self.kodi_db = self.get_kodi_database('tv')
 
     def set_params_to_container(self):
         params = {f'param.{k}': f'{v}' for k, v in self.params.items() if k and v}
@@ -270,41 +261,81 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
         if self.params.get('tmdb_id'):
             return
 
-        # Primez: Lists with nothing to look up (e.g. popular, trending, discover) skip importing and opening the
-        # find-queries database; get_tmdb_id() returns None for them anyway
-        if not any(self.params.get(k) for k in ('imdb_id', 'tvdb_id', 'query', 'use_multisearch')):
-            self.params['tmdb_id'] = None
+        if not self.has_tmdb_id_lookup_params:
+            self.params['tmdb_id'] = None  # Nothing to look up, so skip loading the query database
             return
 
         self.params['tmdb_id'] = self.query_database.get_tmdb_id(**self.params)
+
+    @property
+    def has_tmdb_id_lookup_params(self):
+        return any(self.params.get(k) for k in self.tmdb_id_lookup_params)
+
+    def prepare_item_details(self):
+        """ Abstract method to prepare item details while the list is retrieved
+        """
+        return
 
     def get_items(self, **kwargs):
         """ Abstract method for getting items
         """
         return
 
+    def refresh_after_finish(self):
+        """ Abstract method to refresh data after the directory is returned to Kodi
+        """
+        return
+
+    @cached_property
+    def directory_items_properties_class(self):
+        return self.get_directory_items_properties_class()
+
+    def get_directory_items_properties_class(self):
+        if not boolean(self.params.get('nextepisodes', False)):
+            return
+        from tmdbhelper.lib.items.directories.lists_nextepisodes import ListNextEpisodesProperties
+        return ListNextEpisodesProperties
+
     def get_directory_items(self):
         with TimerList(self.timer_lists, 'get_list', logging=self.log_timers):
-            return self.get_items(**self.params)
+            items = self.get_items(**self.params)
+            if self.directory_items_properties_class is None:
+                return items
+            list_properties = self.directory_items_properties_class(items, self.container_content)
+            self.container_content = list_properties.container_content
+            return list_properties.finalised_items
 
     def get_directory(self, items_only=False, build_items=True):
 
+        if self.log_timers:
+            self.timer_report_time  # Record when the directory began its work
+
         with TimerList(self.timer_lists, 'total', logging=self.log_timers):
-            self.trakt_playdata.pre_sync_start(**self.params)
-            try:
-                items, is_finished = self.get_directory_with_sync(items_only=items_only, build_items=build_items)
-            finally:
-                self.trakt_playdata.pre_sync_join()  # Never leave the sync thread running after the directory returns
+            self.prepare_item_details()
 
-        if not is_finished:
-            return items
+            items = self.get_directory_items()
 
-        # The report runs after the total timer stops, so the report includes the total time
+            if not items:
+                return
+
+            if not build_items:
+                return items
+
+            self.property_params.update(self.set_params_to_container())
+            self.plugin_category = self.params.get('plugin_category') or self.plugin_category
+
+            with TimerList(self.timer_lists, 'add_items', logging=self.log_timers):
+                items = self.build_items(items)
+                if items_only:
+                    return items
+                self.add_items(items)
+            self.finish_container()
+
         if self.log_timers:
             from tmdbhelper.lib.files.futils import write_to_file
-            from tmdbhelper.lib.addon.logger import log_timer_report
+            from tmdbhelper.lib.addon.logger import log_timer_report, TimerReportLists
             from tmdbhelper.lib.addon.tmdate import get_todays_date
-            report_data = log_timer_report(self.timer_lists, self.paramstring, logging=False)
+            report_data = log_timer_report(TimerReportLists(self.timer_lists).timer_lists, self.timer_report_name, logging=False)
             write_to_file(''.join(report_data), 'timer_report', f'{get_todays_date()}.txt', join_addon_data=True, append_to_file=True)
 
         if self.container_update:
@@ -313,29 +344,7 @@ class ContainerDirectoryCommon(CommonContainerAPIs):
         if self.container_refresh:
             executebuiltin('Container.Refresh')
 
-    def get_directory_with_sync(self, items_only=False, build_items=True):
-        """ Returns (items, is_finished). is_finished is True after the items go to the Kodi container """
-        items = self.get_directory_items()
-
-        if not items:
-            return None, False
-
-        if not build_items:
-            return items, False
-
-        self.property_params.update(self.set_params_to_container())
-        self.plugin_category = self.params.get('plugin_category') or self.plugin_category
-
-        with TimerList(self.timer_lists, '--sync', log_threshold=0.001, logging=self.log_timers):
-            self.trakt_playdata.pre_sync_join()
-
-        with TimerList(self.timer_lists, 'add_items', logging=self.log_timers):
-            items = self.build_items(items)
-            if items_only:
-                return items, False
-            self.add_items(items)
-        self.finish_container()
-        return None, True
+        self.refresh_after_finish()
 
 
 class ContainerDirectory(ContainerDirectoryCommon):
@@ -349,6 +358,13 @@ class ContainerDirectory(ContainerDirectoryCommon):
         return 'basic'
 
     @cached_property
+    def lidc_ratings(self):
+        """Lists with ratings receive them merged into their items by the item detail service."""
+        if self.is_ratings:
+            return 'merge'
+        return None
+
+    @cached_property
     def lidc(self):
         from tmdbhelper.lib.items.database.listitem import ListItemDetails
         lidc = ListItemDetails(self)
@@ -357,9 +373,13 @@ class ContainerDirectory(ContainerDirectoryCommon):
         lidc.cache_refresh = self.lidc_cache_refresh
         lidc.cache_translations = self.is_translated
         lidc.extendedinfo = self.is_detailed
-        lidc.timer_lists = self.timer_lists
-        lidc.log_timers = self.log_timers
+        lidc.kodi_details = self.kodi_details
+        lidc.sync_details = self.sync_details
+        lidc.ratings = self.lidc_ratings
         return lidc
+
+    def prepare_item_details(self):
+        self.lidc.prepare(**self.params)
 
     def build_detailed_item(self, li):
         if li.infoproperties.get('label_override'):
@@ -371,9 +391,22 @@ class ContainerDirectory(ContainerDirectoryCommon):
         return li
 
     def build_detailed_items(self, items):
-        with TimerList(self.timer_lists, '--build', log_threshold=0.001, logging=self.log_timers):
-            items = self.lidc.configure_listitems_threaded(items)
-            return [i for i in (self.build_detailed_item(li) for li in items if li) if i]
+        with TimerList(self.timer_lists, '--lidc', log_threshold=0.001, logging=self.log_timers):
+            items = self.get_configured_listitems(items)
+            items = [i for i in (self.build_detailed_item(li) for li in items if li) if i]
+        self.add_details_rest_timer()
+        return items
+
+    def get_configured_listitems(self, items):
+        items = self.lidc.configure_listitems_threaded(items)
+        for name, seconds in self.lidc.client.timings.items():
+            self.timer_lists[f' --{name}'] = [seconds]
+        return items
+
+    def add_details_rest_timer(self):
+        """Report the --lidc time that the item detail timings do not account for, never below 0."""
+        lidc_time = sum(self.timer_lists['--lidc'])
+        self.timer_lists[' --rest'] = [max(lidc_time - sum(self.lidc.client.timings.values()), 0)]
 
 
 class ContainerDefaultCacheDirectory(ContainerDirectory):

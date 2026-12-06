@@ -1,6 +1,6 @@
 # TMDb Helper
 
-TMDb Helper is a Kodi video add-on and script add-on for movie, television, and person details. The add-on provides list sources from TMDb, TVDb, MDbList, and Trakt, plus Kodi library and player integrations. Primez maintains this fork of the original project by jurialmunkey.
+TMDb Helper is a Kodi video add-on and script add-on for movie, television, and person details. The add-on provides TMDb list sources, plus Kodi library and player integrations. Trakt, MDbList, TVDb, and Gemini lists and sync come from separate sync provider add-ons. Primez maintains this fork of the original project by jurialmunkey.
 
 ## Install
 
@@ -14,15 +14,15 @@ The add-on declares these dependency versions in `addon.xml`:
 - `script.module.requests` `2.9.1`
 - `script.module.pil` `1.1.7`
 - `script.module.addon.signals` `0.0.6`
-- `script.module.jurialmunkey` `0.2.35`
-- `script.module.infotagger` `0.0.5`
+- `script.module.jurialmunkey` `0.2.39`
+- `script.module.infotagger` `0.1.0`
 - `script.module.qrcode` `6.1.0`
 
 ## Setup and workflows
 
 Open the add-on settings to set the metadata language and artwork quality. Configure movie and television library paths to create or update Kodi library entries.
 
-The **API keys** settings accept credentials for OMDb, MDbList, RatingPosterDB, Gemini, Fanart.tv, and TVDB. The **Accounts** settings include a TMDb user token and Trakt authentication controls.
+The add-on settings accept API keys for OMDb and RatingPosterDB, and a TMDb user account. Other settings select the sync provider add-on for each sync feature. The **Services** settings open the account settings of each sync provider add-on.
 
 Use the **Players** settings to choose default movie and episode players, update player definitions, and customize playback choices. A player definition describes how TMDb Helper calls another installed video add-on.
 
@@ -46,12 +46,9 @@ The [Script Methods](https://github.com/jurialmunkey/plugin.video.themoviedb.hel
 
 ## Cache behavior
 
-The TMDb API client bypasses the generic request cache. TMDb item details and related data still use local caches. The **General** settings expose separate `cache_location` and `image_location` paths.
+The TMDb API client bypasses the generic request cache. TMDb item details and related data still use local caches. The `cache_location` setting moves the databases. Blurred, cropped, and other derived images go to the Kodi temporary folder, and the image cache size setting limits that folder.
 
-Daily cleanup removes derived images unused for 30 days and detail records expired for more than 90 days.
-Daily cleanup pauses during video playback and retains detail records with user-chosen artwork.
-Derived images regenerate when needed.
-Identifier matches expire after 90 days so later lookups can check old matches again.
+The background service compacts the databases every 6 hours, but only while Kodi is idle and no video plays, and only when about a twentieth of a file is free space. The same run deletes expired list cache entries and detail records that no item needs. Derived images regenerate when needed.
 
 The **Refresh Details** context action forces a fresh lookup for one item. The script API call above provides the same item-level refresh workflow.
 
