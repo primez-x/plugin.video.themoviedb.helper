@@ -26,6 +26,9 @@ WINDOW_PROPERTIES = {}  # {window_id: {key: value}}
 SET_PROPERTY_CALLS = []  # (window_id, key, value) for every setProperty
 WINDOW_HANDLES = []  # window_id of every xbmcgui.Window handle made
 CURRENT_WINDOW = [10025]
+PLAYING = [False]  # xbmc.Player().isPlaying()
+SETTINGS = {}  # {setting id: value} for get_setting and set_setting
+CLEAR_PROPERTY_HOOKS = []  # One-shot callables that run inside the next Window.clearProperty calls
 
 _installed = False
 
@@ -40,6 +43,9 @@ def reset():
     SET_PROPERTY_CALLS.clear()
     WINDOW_HANDLES.clear()
     CURRENT_WINDOW[0] = 10025
+    PLAYING[0] = False
+    SETTINGS.clear()
+    CLEAR_PROPERTY_HOOKS.clear()
 
 
 def _module(name, **attrs):
@@ -58,6 +64,9 @@ class _Monitor:
 
 
 class _Player:
+    def isPlaying(self):
+        return PLAYING[0]
+
     def isPlayingVideo(self):
         return False
 
@@ -80,6 +89,8 @@ class _Window:
         self.properties[key.lower()] = value
 
     def clearProperty(self, key):
+        if CLEAR_PROPERTY_HOOKS:
+            CLEAR_PROPERTY_HOOKS.pop(0)()  # Lets a test run another thread at this point of the clear
         self.properties.pop(key.lower(), None)
 
 
@@ -337,7 +348,8 @@ def install(scratch_dir=None):
 
     _module(
         'tmdbhelper.lib.addon.plugin',
-        get_setting=lambda key, mode=None: '' if mode == 'str' else 0,
+        get_setting=lambda key, mode=None: SETTINGS.get(key, '' if mode == 'str' else 0),
+        set_setting=lambda key, value, mode=None: SETTINGS.__setitem__(key, value),
         get_infolabel=get_infolabel, get_condvisibility=get_condvisibility,
         get_skindir=lambda: 'skin.test', get_localized=lambda i: str(i),
         executebuiltin=lambda *args, **kwargs: None, ADDONDATA=addondata,

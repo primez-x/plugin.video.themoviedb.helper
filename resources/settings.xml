@@ -902,6 +902,20 @@
                         <data>RunScript(plugin.video.themoviedb.helper,select_sync_provider,capability=scrobbling,return_settings=true)</data>
                     </control>
                 </setting>
+                <setting id="sync_provider_trakt_migrated" type="boolean" label="32557" help="">
+                    <level>0</level>
+                    <default>false</default>
+                    <control type="toggle"/>
+                    <visible>false</visible>
+                    <enable>false</enable>
+                </setting>
+                <setting id="sync_provider_trakt_install_prompted" type="boolean" label="32557" help="">
+                    <level>0</level>
+                    <default>false</default>
+                    <control type="toggle"/>
+                    <visible>false</visible>
+                    <enable>false</enable>
+                </setting>
                 <setting id="install_sync_provider" type="action" label="32557" help="32680">
                     <level>0</level>
                     <data>RunScript(plugin.video.themoviedb.helper,install_sync_provider,return_settings=true)</data>

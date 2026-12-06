@@ -101,5 +101,38 @@ class HomeWindowHandleTest(unittest.TestCase):
         self.assertEqual(kodistubs.WINDOW_HANDLES, [10000, 10000])
 
 
+class SharedCacheRaceTest(unittest.TestCase):
+    """
+    Failure mode: the service thread and the ratings thread share last_set_properties. The service pops the
+    key, the ratings thread caches and writes the key, then the service clears the window property. The cache
+    holds a value that the window does not hold, so a later equal value is skipped and the property stays empty.
+    """
+    def setUp(self):
+        kodistubs.reset()
+        reset_home_window()
+        self.monitor = CommonMonitorFunctions()
+
+    def test_clear_and_set_of_one_key_do_not_interleave(self):
+        about_to_set = threading.Event()
+
+        def ratings_thread():
+            about_to_set.set()
+            self.monitor.set_property('imdb_rating', '8.5')
+
+        thread = threading.Thread(target=ratings_thread)
+
+        def run_ratings_thread_inside_the_clear():
+            thread.start()
+            about_to_set.wait()
+            thread.join(0.2)  # Without the lock, the ratings thread ends here. With the lock, the thread waits.
+
+        self.monitor.set_property('imdb_rating', '7.0')
+        kodistubs.CLEAR_PROPERTY_HOOKS.append(run_ratings_thread_inside_the_clear)
+        self.monitor.clear_property('imdb_rating')  # Service thread
+        thread.join(5)
+        self.monitor.set_property('imdb_rating', '8.5')  # Later equal value
+        self.assertEqual(kodistubs.WINDOW_PROPERTIES[10000].get('tmdbhelper.listitem.imdb_rating'), '8.5')
+
+
 if __name__ == '__main__':
     unittest.main()

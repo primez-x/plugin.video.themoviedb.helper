@@ -233,24 +233,27 @@ class CommonMonitorFunctions(HomeWindowPropertySetter, CommonMonitorDetails):
         self.pre_ratings_item_instance = None
         self.property_prefix = 'ListItem'
         self.last_set_properties = {}  # Primez: {key: value} that this monitor last set on its window
+        self.property_lock = threading.Lock()
         super().__init__()
 
     def clear_property(self, key):
         key = f'{self.property_prefix}.{key}'
-        self.last_set_properties.pop(key, None)
-        self.get_property(key, clear_property=True)
+        with self.property_lock:  # Primez: The service thread and the ratings thread share last_set_properties
+            self.last_set_properties.pop(key, None)
+            self.get_property(key, clear_property=True)
 
     def set_property(self, key, value):
         key = f'{self.property_prefix}.{key}'
-        if value is None:
-            self.last_set_properties.pop(key, None)
-            self.get_property(key, clear_property=True)
-            return
-        value = f'{value}'
-        if self.last_set_properties.get(key) == value:  # Primez: Each Kodi property call waits for the GUI lock
-            return
-        self.last_set_properties[key] = value
-        self.get_property(key, set_property=value)
+        with self.property_lock:  # Primez: The cache check and the window write are one step
+            if value is None:
+                self.last_set_properties.pop(key, None)
+                self.get_property(key, clear_property=True)
+                return
+            value = f'{value}'
+            if self.last_set_properties.get(key) == value:  # Primez: Each Kodi property call waits for the GUI lock
+                return
+            self.last_set_properties[key] = value
+            self.get_property(key, set_property=value)
 
     @kodi_try_except('lib.monitor.common set_properties')
     def set_properties(self, item):
@@ -272,7 +275,8 @@ class CommonMonitorFunctions(HomeWindowPropertySetter, CommonMonitorDetails):
 
     @kodi_try_except('lib.monitor.common clear_properties')
     def clear_properties(self):
-        self.last_set_properties.clear()  # Primez: The properties below are cleared, and a later value is set again
+        with self.property_lock:
+            self.last_set_properties.clear()  # Primez: The properties below are cleared, and a later value is set again
         if self.cur_item_instance:
             self.cur_item_instance.clear_properties()
             self.cur_item_instance = None
