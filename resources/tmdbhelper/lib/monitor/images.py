@@ -219,8 +219,11 @@ class ImageFunctions(SafeThread, WindowPropertySetter):
     def run(self):
         if not self.save_prop or not self.func:
             return
-        output = self.func(self.image) if self.image else None
-        self.set_properties(output)
+        self.set_properties(self.get_output())
+
+    def get_output(self):
+        """ Make the image without setting the properties, so the caller can check the item first """
+        return self.func(self.image) if self.image else None
 
     def set_properties(self, output):
         if not output:

@@ -24,6 +24,7 @@ READS = []  # Paths read by xbmcvfs.File
 COPIES = []  # (source, destination) copied by xbmcvfs.copy
 WINDOW_PROPERTIES = {}  # {window_id: {key: value}}
 SET_PROPERTY_CALLS = []  # (window_id, key, value) for every setProperty
+WINDOW_HANDLES = []  # window_id of every xbmcgui.Window handle made
 CURRENT_WINDOW = [10025]
 
 _installed = False
@@ -37,6 +38,7 @@ def reset():
     COPIES.clear()
     WINDOW_PROPERTIES.clear()
     SET_PROPERTY_CALLS.clear()
+    WINDOW_HANDLES.clear()
     CURRENT_WINDOW[0] = 10025
 
 
@@ -62,6 +64,7 @@ class _Player:
 
 class _Window:
     def __init__(self, window_id=10000):
+        WINDOW_HANDLES.append(window_id)
         self.window_id = window_id
 
     @property
@@ -217,8 +220,24 @@ class _WindowChecker:
     def is_current_base_window_xml(self, values):
         return False
 
+    @property
+    def current_window(self):
+        try:
+            return self._current_window
+        except AttributeError:
+            return self.get_current_window()
+
+    @property
+    def current_base_window(self):
+        try:
+            return self._current_base_window
+        except AttributeError:
+            return self.get_current_base_window()
+
     def get_window_property(self, key, is_type=None, is_home=False, is_id=0):
-        return ''
+        """ Like jurialmunkey: a new window handle for each read """
+        window = _Window(is_id or 10000) if is_home or is_id else _Window(self.current_window)
+        return _try_type(window.getProperty(f'TMDbHelper.{key}'), is_type or str)
 
 
 def _kodi_try_except(log_msg, exception_retval=None):
@@ -230,6 +249,15 @@ def _kodi_try_except(log_msg, exception_retval=None):
 @contextlib.contextmanager
 def _timer_func(*args, **kwargs):
     yield
+
+
+@contextlib.contextmanager
+def _mutex_prop_lock(*args, **kwargs):
+    yield
+
+
+def _wait_for_property(name, value=None, set_property=False, poll=1, timeout=10):
+    return True
 
 
 def _make_path(path, warn_dialog=False):
@@ -302,7 +330,8 @@ def install(scratch_dir=None):
     _module('jurialmunkey').__path__ = []
     _module(
         'jurialmunkey.window', WindowPropertySetter=_WindowPropertySetter, WindowChecker=_WindowChecker,
-        get_current_window=_get_current_window, get_property=_get_property)
+        get_current_window=_get_current_window, get_property=_get_property, wait_for_property=_wait_for_property)
+    _module('jurialmunkey.locker', MutexPropLock=_mutex_prop_lock)
     _module('jurialmunkey.parser', try_int=_try_int, try_float=_try_float, try_type=_try_type)
     _module('jurialmunkey.ftools', cached_property=_cached_property, threaded_cached_property=_cached_property)
 
@@ -319,8 +348,17 @@ def install(scratch_dir=None):
         kodi_log=lambda *args, **kwargs: None, kodi_traceback=lambda *args, **kwargs: None,
         kodi_try_except=_kodi_try_except, TimerFunc=_timer_func)
     _module('tmdbhelper.lib.addon.thread', SafeThread=threading.Thread)
-    _module('tmdbhelper.lib.addon.tmdate', set_timestamp=_set_timestamp, get_timestamp=_get_timestamp)
+    _module(
+        'tmdbhelper.lib.addon.tmdate', set_timestamp=_set_timestamp, get_timestamp=_get_timestamp,
+        get_timestring_zulu_now=lambda: time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime()))
+
+    class FileUtils:
+        def get_file_path(self, folder, filename, join_addon_data=True):
+            folder = os.path.join(addondata, folder) if join_addon_data else folder
+            os.makedirs(folder, exist_ok=True)
+            return os.path.join(folder, filename)
+
     _module(
         'tmdbhelper.lib.files.futils', make_path=_make_path, validate_join=os.path.join,
-        json_loads=json.loads, json_dumps=json.dumps)
+        json_loads=json.loads, json_dumps=json.dumps, FileUtils=FileUtils)
     _module('tmdbhelper.lib.monitor.itemdetails', MonitorItemDetails=MonitorItemDetailsStub)

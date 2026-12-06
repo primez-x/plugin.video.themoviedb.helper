@@ -26,6 +26,7 @@ class ModifyIdentifier:
             self.identifier_id,
             self.tmdb_id,
             self.tmdb_type,
+            is_manual=True,
         )
         self.notification(f'TMDb ID {get_localized(32098)}')
 

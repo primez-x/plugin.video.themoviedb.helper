@@ -6,6 +6,16 @@ from tmdbhelper.lib.sync.mixins import SyncDataParentProperties
 from tmdbhelper.lib.sync.activity import SyncLastActivities
 
 
+class SyncWriteError(Exception):
+    """ Primez: A database write of the sync failed, so the sync transaction rolls back """
+
+
+def check_sync_write(result):
+    """ Primez: The database methods log a failed write and return None """
+    if result is None:
+        raise SyncWriteError
+
+
 def timerlock(func):
     def wrapper(self, *args, **kwargs):
         interval = 3
@@ -86,7 +96,7 @@ class DataType(SyncDataParentProperties):
         return (self.last_activities_item_type, self.last_activities_key, )
 
     def clear_columns(self, keys):
-        self.cache.del_column_values(keys=keys, item_type=self.item_type)
+        check_sync_write(self.cache.del_column_values(keys=keys, item_type=self.item_type))
         self.clear_child_columns(keys)
 
     def clear_child_columns(self, keys):
@@ -128,23 +138,36 @@ class DataType(SyncDataParentProperties):
 
         item = self.get_syncitem(meta)
 
-        self.dialog_progress_bg.update(40, message='Cleaning Data')
-        self.clear_columns(item.base_table_keys)
-
         # Successful sync without items returns an empty list
-        if not meta:
-            return True
+        data = None
+        if meta:
+            self.dialog_progress_bg.update(40, message='Configuring Data')
+            data = item.data
 
-        self.dialog_progress_bg.update(60, message='Configuring Data')
-        data = item.data
-
-        self.dialog_progress_bg.update(80, message='Updating Data')
-        self.cache.set_many_values(keys=item.table_keys, data=data)
+        # Primez: Clear and write in one transaction, so readers never see the cleared columns without the new values
+        # and a failed write keeps the old values
+        self.dialog_progress_bg.update(60, message='Updating Data')
+        try:
+            with self.cache.transaction():
+                self.clear_columns(item.base_table_keys)
+                if data:
+                    check_sync_write(self.cache.set_many_values(keys=item.table_keys, data=data))
+        except SyncWriteError:
+            return False
 
         return True
 
-    @mutexlock
     def sync(self, forced=False):
+        """ Primez: Current data needs no lock, so the check does not wait for another sync to finish """
+        if not forced and not self.is_expired:
+            return True
+        return self.sync_locked(forced=forced)
+
+    @mutexlock
+    def sync_locked(self, forced=False):
+        # Another process can finish the sync while this one waits for the lock, so read the activity again
+        for name in ('timestamp', 'is_expired'):
+            self.__dict__.pop(name, None)
         if not forced and not self.is_expired:
             return True
         if not self.sync_data():
@@ -167,8 +190,8 @@ class DataTypeEpisodesInShows:
 
     def clear_child_columns(self, keys):
         if self.item_type == self.tv_item_type:
-            self.cache.del_column_values(keys=keys, item_type='season')
-            self.cache.del_column_values(keys=keys, item_type='episode')
+            check_sync_write(self.cache.del_column_values(keys=keys, item_type='season'))
+            check_sync_write(self.cache.del_column_values(keys=keys, item_type='episode'))
 
     @property
     def last_activities_item_type(self):

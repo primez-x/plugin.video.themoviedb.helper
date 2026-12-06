@@ -367,16 +367,19 @@ class DatabaseMethod:
             self.execute_sql(DatabaseStatements.update_if_null(table, keys), (*values, item_id, ))
 
     def set_many_values(self, table=DEFAULT_TABLE, keys=(), data=None):
-        """ data={item_id: ((key, value), (key, value))} """
+        """ data={item_id: ((key, value), (key, value))}
+        Returns the number of rows updated, or None after an error """
         with self.transaction():
             # Create new rows if items dont exist
-            self.create_many_items(table=table, item_ids=[item_id for item_id in data.keys()])
-            self.execute_sql(
+            if self.create_many_items(table=table, item_ids=[item_id for item_id in data.keys()]) is None:
+                return
+            return self.execute_sql(
                 DatabaseStatements.update_if_null(table, keys),
                 [(*values, item_id, ) for item_id, values in data.items()])
 
     def del_column_values(self, table=DEFAULT_TABLE, keys=(), item_type=None):
-        self.execute_sql(
+        """ Returns the number of rows changed, or None after an error """
+        return self.execute_sql(
             DatabaseStatements.delete_keys(
                 table, keys,
                 conditions=None if item_type is None else 'item_type=?'),
@@ -392,7 +395,7 @@ class DatabaseMethod:
         self.execute_sql(DatabaseStatements.insert_or_ignore(table), (item_id, ))
 
     def create_many_items(self, table=DEFAULT_TABLE, item_ids=()):
-        self.execute_sql(DatabaseStatements.insert_or_ignore(table), [(item_id, ) for item_id in item_ids])
+        return self.execute_sql(DatabaseStatements.insert_or_ignore(table), [(item_id, ) for item_id in item_ids])
 
 
 class Database(DatabaseCore, DatabaseMethod):

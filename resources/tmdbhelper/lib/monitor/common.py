@@ -1,9 +1,51 @@
+import threading
+import xbmcgui
 from jurialmunkey.ftools import cached_property
 from tmdbhelper.lib.addon.logger import kodi_try_except
 from tmdbhelper.lib.addon.plugin import get_condvisibility, get_setting
 from tmdbhelper.lib.api.contains import CommonContainerAPIs
 from tmdbhelper.lib.monitor.ratings import MonitorPartialRatings
+from tmdbhelper.lib.query.database.identifier import IDENTIFIER_EXPIRY, IDENTIFIER_MANUAL_EXPIRY
 from jurialmunkey.window import WindowPropertySetter
+
+
+class _HomeWindowHandle(threading.local):
+    """ The Window(10000) handle of one thread. The monitor threads do not share one handle """
+    window = None
+    generation = 0
+
+
+_home_window_handle = _HomeWindowHandle()
+_home_window_generation = 0  # reset_home_window() changes the value, so each thread makes a fresh handle
+
+
+def get_home_window():
+    """ Return the Window(10000) handle of the calling thread, or None when Kodi cannot give a handle """
+    handle, generation = _home_window_handle, _home_window_generation
+    if handle.window is not None and handle.generation == generation:
+        return handle.window
+    try:
+        window = xbmcgui.Window(10000)
+    except RuntimeError:
+        return
+    handle.window, handle.generation = window, generation
+    return window
+
+
+def reset_home_window():
+    """ Drop the Window(10000) handle of every thread. Call when the service starts or after a handle error """
+    global _home_window_generation
+    _home_window_generation += 1
+
+
+class HomeWindowPropertySetter(WindowPropertySetter):
+    """ Reuse the Window(10000) handle of the thread for every Home window property read and write.
+    Each new handle and each property call waits for the Kodi GUI lock, so one handle saves half the waits """
+
+    def get_window(self, use_current_window=False, get_dialog=False):
+        if use_current_window or self.window_id != 10000:
+            return super().get_window(use_current_window, get_dialog)
+        return get_home_window()
 
 
 class CommonMonitorDetails(CommonContainerAPIs):
@@ -55,8 +97,10 @@ class CommonMonitorDetails(CommonContainerAPIs):
         return self.query_database.get_identifier(identifier)
 
     @kodi_try_except('lib.monitor.common set_identifier_details')
-    def set_identifier_details(self, identifier, tmdb_id, tmdb_type):
-        return self.query_database.set_identifier(identifier, tmdb_id, tmdb_type)
+    def set_identifier_details(self, identifier, tmdb_id, tmdb_type, is_manual=False):
+        """ Looked up matches are checked again after IDENTIFIER_EXPIRY. Matches set by the user are kept """
+        expiry = IDENTIFIER_MANUAL_EXPIRY if is_manual else IDENTIFIER_EXPIRY
+        return self.query_database.set_identifier(identifier, tmdb_id, tmdb_type, expiry=expiry)
 
     @kodi_try_except('lib.monitor.common del_identifier_details')
     def del_identifier_details(self, identifier):
@@ -181,25 +225,32 @@ class CommonMonitorItem:
             self.clear_property(k)
 
 
-class CommonMonitorFunctions(WindowPropertySetter, CommonMonitorDetails):
+class CommonMonitorFunctions(HomeWindowPropertySetter, CommonMonitorDetails):
     def __init__(self):
         self.cur_item_instance = None
         self.pre_item_instance = None
         self.cur_ratings_item_instance = None
         self.pre_ratings_item_instance = None
         self.property_prefix = 'ListItem'
+        self.last_set_properties = {}  # Primez: {key: value} that this monitor last set on its window
         super().__init__()
 
     def clear_property(self, key):
         key = f'{self.property_prefix}.{key}'
+        self.last_set_properties.pop(key, None)
         self.get_property(key, clear_property=True)
 
     def set_property(self, key, value):
         key = f'{self.property_prefix}.{key}'
         if value is None:
+            self.last_set_properties.pop(key, None)
             self.get_property(key, clear_property=True)
             return
-        self.get_property(key, set_property=f'{value}')
+        value = f'{value}'
+        if self.last_set_properties.get(key) == value:  # Primez: Each Kodi property call waits for the GUI lock
+            return
+        self.last_set_properties[key] = value
+        self.get_property(key, set_property=value)
 
     @kodi_try_except('lib.monitor.common set_properties')
     def set_properties(self, item):
@@ -221,6 +272,7 @@ class CommonMonitorFunctions(WindowPropertySetter, CommonMonitorDetails):
 
     @kodi_try_except('lib.monitor.common clear_properties')
     def clear_properties(self):
+        self.last_set_properties.clear()  # Primez: The properties below are cleared, and a later value is set again
         if self.cur_item_instance:
             self.cur_item_instance.clear_properties()
             self.cur_item_instance = None

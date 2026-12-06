@@ -1,9 +1,10 @@
 from functools import partial
-from threading import RLock
+from threading import Lock, RLock
 from tmdbhelper.lib.monitor.images import ImageManipulations
 from tmdbhelper.lib.monitor.imagecycle import ImageArtworkCycles
 from tmdbhelper.lib.monitor.imageworkers import ImageManipulationWorkers
 from tmdbhelper.lib.monitor.itemdetails import MonitorItemDetails
+from tmdbhelper.lib.monitor.common import HomeWindowPropertySetter
 from tmdbhelper.lib.monitor.poller import Poller, POLL_MIN_INCREMENT
 from tmdbhelper.lib.monitor.listitemgetter import ListItemInfoGetter
 from tmdbhelper.lib.addon.plugin import get_condvisibility
@@ -33,7 +34,7 @@ class RemoteArtwork:
         self[item] = data
 
 
-class ImagesMonitor(SafeThread, ListItemInfoGetter, ImageManipulations, Poller):
+class ImagesMonitor(SafeThread, ListItemInfoGetter, HomeWindowPropertySetter, ImageManipulations, Poller):
     _cond_on_disabled = (
         "!Skin.HasSetting(TMDbHelper.Service) + "
         "!Skin.HasSetting(TMDbHelper.EnableCrop) + "
@@ -79,6 +80,9 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, ImageManipulations, Poller):
         self.properties = set()
         self.properties_lock = RLock()  # Image workers set properties from their own threads
         self.image_workers = ImageManipulationWorkers()
+        self.update_lock = Lock()  # Primez: The finaliser thread forces updates while this thread updates the same item
+        self.image_jobs = []  # Primez: Jobs of the last image update of the current item
+        self._idle_refresh = False  # Primez: The next update is the idle refresh of the same item
 
     def reset_current_item(self):
         self.cur_item = 0
@@ -107,6 +111,16 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, ImageManipulations, Poller):
         if self.is_artwork_disabled:
             return False
         return True
+
+    @property
+    def is_idle_image_refresh(self):
+        """ Primez: The idle refresh makes the images again only for cycled extra fanart, a missing image or a new manipulation """
+        if self.artwork_cycles.cycles:
+            return True
+        if not all(job.generated and job.output for job in self.image_jobs):
+            return True
+        methods = {i['method'] for i in self.get_image_manipulation_configs() if i['method'] in self._allow_list and i['active']()}
+        return methods != {job.method for job in self.image_jobs}
 
     @property
     def is_service_disabled(self):
@@ -157,9 +171,19 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, ImageManipulations, Poller):
 
         # Check refresh time and refresh if it has expired
         if not get_timestamp(self._next_refresh):
+            self._idle_refresh = True
             return True
 
         return False
+
+    def set_item_seen(self):
+        """ Primez: A forced update makes the images of the current item, so the monitor thread does not make them again """
+        is_same_item = self.is_same_item(update=True)
+        is_same_window = self.is_same_window(update=True)
+        if is_same_item and is_same_window:
+            return
+        self.reset_prewarm()
+        self.artwork_cycles.reset()
 
     @kodi_try_except('lib.monitor.imgmon.on_listitem')
     def on_listitem(self):
@@ -167,6 +191,13 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, ImageManipulations, Poller):
             self.update_artwork()
 
     def update_artwork(self, forced=False):
+        """ Primez: Forced updates wait for their images outside update_lock, so the monitor thread is not held up """
+        with self.update_lock:
+            jobs = self.submit_artwork(forced)
+        return self.get_image_manipulation_results(jobs) if forced and jobs is not None else None
+
+    def submit_artwork(self, forced=False):
+        """ Returns the image jobs of the current item, or None when the item was not updated """
         self.setup_current_container()
         self.setup_current_item()
 
@@ -178,20 +209,24 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, ImageManipulations, Poller):
             return
         """
 
-        if not forced and not self.is_next_refresh():
+        if forced:
+            self.set_item_seen()
+        elif not self.is_next_refresh():
             self.prewarm_artwork()
             return
 
+        is_idle_refresh, self._idle_refresh = self._idle_refresh, False
         self._this_refresh = 0
         self._next_refresh = 0
         self.artwork_cycles.advance()
 
-        jobs = self.submit_image_manipulations()
+        if not is_idle_refresh or self.is_idle_image_refresh:
+            self.image_jobs = self.submit_image_manipulations()
 
         if not self.update_properties(self.baseitem_properties if not self.is_service_disabled else {}):
             return
 
-        return self.get_image_manipulation_results(jobs) if forced else None
+        return self.image_jobs
 
     def submit_image_manipulations(self):
         """ Image workers generate images and set their properties without holding up the monitor """
@@ -278,7 +313,7 @@ class ImagesMonitor(SafeThread, ListItemInfoGetter, ImageManipulations, Poller):
         with self.properties_lock:
             for k in tuple(self.properties):
                 self.del_property(k)
-        self._on_idle(POLL_MIN_INCREMENT)
+        self._on_idle_clear()
 
     def run(self):
         self.poller()

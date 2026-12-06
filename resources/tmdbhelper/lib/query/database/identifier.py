@@ -6,6 +6,8 @@ IdentifierTuple = namedtuple("identifierTuple", "item_id tmdb_id tmdb_type")
 
 TABLE = 'identifier'
 KEYS = ('id', 'tmdb_id', 'tmdb_type')
+IDENTIFIER_EXPIRY = 60 * 60 * 24 * 90  # Primez: Look up a match again after 90 days, so a wrong title match is not kept
+IDENTIFIER_MANUAL_EXPIRY = 60 * 60 * 24 * 365 * 100  # Primez: Keep a match that the user set
 
 
 def make_identifier_id(
@@ -48,20 +50,25 @@ class FindQueriesDatabaseIdentifier:
     }
 
     def get_identifier(self, item_id):
-        kwgs = {'values': (item_id, ), 'conditions': 'id=?'}
-        data = self.get_cached_values(TABLE, KEYS, **kwgs)
+        """ Primez: Each match has its own expiry. The table expiry moves ahead with each new match """
+        with self.session():
+            if self.is_expired(f'{TABLE}.{item_id}'):
+                return
+            data = self.get_all_values(TABLE, KEYS, values=(item_id, ), conditions='id=?')
         return (
             IdentifierTuple(item_id, data[0]['tmdb_id'], data[0]['tmdb_type'])
             if data and data[0] else
             None
         )
 
-    def set_identifier(self, item_id, tmdb_id, tmdb_type):
+    def set_identifier(self, item_id, tmdb_id, tmdb_type, expiry=IDENTIFIER_EXPIRY):
         if not item_id or not tmdb_id or not tmdb_type:
             return
         identifier_tuple = IdentifierTuple(item_id, tmdb_id, tmdb_type)
-        self.set_cached_values(TABLE, KEYS, [identifier_tuple])
+        self.set_cached_values(TABLE, KEYS, [identifier_tuple], item_id=item_id, expiry=expiry)
         return identifier_tuple
 
     def del_identifier(self, item_id):
-        self.access.del_cached(TABLE, item_id, children=False)
+        with self.transaction():
+            self.access.del_cached(TABLE, item_id, children=False)
+            self.access.del_cached('expiry', f'{TABLE}.{item_id}', children=False)
