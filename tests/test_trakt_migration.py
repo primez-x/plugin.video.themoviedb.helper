@@ -101,6 +101,29 @@ class TraktMigrationTest(unittest.TestCase):
         trakt_migration.migrate_trakt_provider_selection()
         self.executebuiltin.assert_called_once()
 
+    def test_service_waits_until_playback_has_stopped_for_a_while_before_asking(self):
+        # Failure mode: the service ran the migration once, 15 s after start. A box that was playing then
+        # kept Trakt off until the next Kodi restart.
+        timeline = iter([True, True, False, True, False, False, False])
+        waits = []
+
+        class FakeMonitor:
+            def waitForAbort(self, seconds):
+                waits.append(seconds)
+                kodistubs.PLAYING[0] = next(timeline)
+                return False
+
+        self.assertTrue(trakt_migration.wait_until_idle(FakeMonitor()))
+        self.assertEqual(len(waits), 7)
+        self.assertFalse(kodistubs.PLAYING[0])
+
+    def test_service_wait_stops_when_kodi_exits(self):
+        class AbortingMonitor:
+            def waitForAbort(self, seconds):
+                return True
+
+        self.assertFalse(trakt_migration.wait_until_idle(AbortingMonitor()))
+
     def test_installed_add_on_is_not_asked_for(self):
         kodistubs.SETTINGS['trakt_token'] = 'secret'
         trakt_migration.migrate_trakt_provider_selection()

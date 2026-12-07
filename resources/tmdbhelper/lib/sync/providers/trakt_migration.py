@@ -10,6 +10,19 @@ MIGRATED_SETTING = 'sync_provider_trakt_migrated'
 PROMPTED_SETTING = 'sync_provider_trakt_install_prompted'
 
 
+def wait_until_idle(monitor, interval=10, idle_checks=3):
+    """
+    Wait until nothing has played for idle_checks checks in a row, so the modal install dialog never
+    interrupts playback or the gap before the next episode starts. Return False when Kodi exits.
+    """
+    idle = 0
+    while idle < idle_checks:
+        if monitor.waitForAbort(interval):
+            return False
+        idle = 0 if xbmc.Player().isPlaying() else idle + 1
+    return True
+
+
 def is_trakt_installed():
     from tmdbhelper.lib.script.sync.provider_install import SyncProviderInstall
     return SyncProviderInstall(TRAKT_ADDON_ID).is_available
